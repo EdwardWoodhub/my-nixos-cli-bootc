@@ -23,10 +23,9 @@
   };
   swapDevices = lib.mkForce [];
 
-  # 3. 显式配置双控制台输出，并禁用 systemd-gpt-auto-generator 与 systemd-ssh-generator
+  # 3. 显式配置控制台输出，并禁用 systemd-gpt-auto-generator 与 systemd-ssh-generator
   boot.kernelParams = [
     "console=tty0"
-    "console=ttyS0,115200"
     "systemd.gpt_auto=0"
     "systemd.ssh_auto=no"
   ];
@@ -179,61 +178,49 @@
 
   # 9. 保留 XFCE 桌面软件包，默认以命令行 multi-user.target 启动（需桌面时执行 sudo systemctl start display-manager）
   systemd.defaultUnit = lib.mkForce "multi-user.target";
-  environment.etc."../usr/lib/bootc/kargs.d/10-nixos.toml".text = ''
-  kargs = [
-    "rw",
-    "init=/usr/nixos-toplevel/init",
-    "console=tty0",
-    "systemd.gpt_auto=0",
-    "systemd.ssh_auto=no"
-  ]
-'';
-  environment.etc."containers/policy.json".text = ''
-  {
-    "default": [
-      {
-        "type": "insecureAcceptAnything"
-      }
-    ]
-  }
-'';
-  environment.etc."../usr/lib/bootc/kargs.d/10-nixos.toml".text = ''
-  kargs = [
-    "rw",
-    "init=/usr/nixos-toplevel/init",
-    "systemd.gpt_auto=0",
-    "systemd.ssh_auto=no"
-  ]
-'';
-  systemd.mounts = [
-  {
-    what = "/sysroot/ostree/deploy/nixos/var";
-    where = "/var";
-    type = "none";
-    options = "bind";
-    wantedBy = [ "local-fs.target" ];
-    requires = [ "sysroot.mount" ];
-    after = [ "sysroot.mount" ];
-  }
-  {
-    what = "/sysroot/boot";
-    where = "/boot";
-    type = "none";
-    options = "bind";
-    wantedBy = [ "local-fs.target" ];
-    requires = [ "sysroot.mount" ];
-    after = [ "sysroot.mount" ];
-  }
-];
-  systemd.services."ostree-finalize-staged".serviceConfig.ExecStop = lib.mkForce [
-  ""
-  "${pkgs.ostree}/bin/ostree admin finalize-staged"
-];
   systemd.services."display-manager".enable = lib.mkForce false;
   boot.initrd.kernelModules = [ "vmwgfx" ];
   services.xserver.videoDrivers = [ "vmware" "modesetting" ];
 
-  # 10. 强制将 getty@tty1/tty2 与 serial-getty@ttyS0 挂载到 multi-user.target
+  # 10. 固化 bootc 升级所需的内核参数、容器签名策略、跨版本 /var 绑定挂载与 staged 服务路径
+  environment.etc."../usr/lib/bootc/kargs.d/10-nixos.toml".text = ''
+    kargs = [
+      "rw",
+      "init=/usr/nixos-toplevel/init",
+      "console=tty0",
+      "systemd.gpt_auto=0",
+      "systemd.ssh_auto=no"
+    ]
+  '';
+
+  environment.etc."containers/policy.json".text = ''
+    {
+      "default": [
+        {
+          "type": "insecureAcceptAnything"
+        }
+      ]
+    }
+  '';
+
+  systemd.mounts = [
+    {
+      what = "/sysroot/ostree/deploy/nixos/var";
+      where = "/var";
+      type = "none";
+      options = "bind";
+      wantedBy = [ "local-fs.target" ];
+      requires = [ "sysroot.mount" ];
+      after = [ "sysroot.mount" ];
+    }
+  ];
+
+  systemd.services."ostree-finalize-staged".serviceConfig.ExecStop = lib.mkForce [
+    ""
+    "${pkgs.ostree}/bin/ostree admin finalize-staged"
+  ];
+
+  # 11. 强制将 getty@tty1/tty2 挂载到 multi-user.target
   systemd.services."getty@tty1" = {
     enable = true;
     wantedBy = [ "multi-user.target" ];
@@ -242,13 +229,8 @@
     enable = true;
     wantedBy = [ "multi-user.target" ];
   };
-  systemd.services."serial-getty@ttyS0" = {
-    enable = true;
-    wantedBy = [ "multi-user.target" ];
-    serviceConfig.TTYReset = "no";
-  };
 
-  # 11. 初始化标准 OSTree /var/* 持久化目录（对应 /home、/root、/opt、/srv、/mnt、/usr/local 软链接）
+  # 12. 初始化标准 OSTree /var/* 持久化目录（对应 /home、/root、/opt、/srv、/mnt、/usr/local 软链接）
   systemd.automounts = lib.mkForce [];
   systemd.tmpfiles.rules = [
     "d /var/home 0755 root root -"
@@ -266,7 +248,7 @@
     "d /var/lib/AccountsService/icons 0775 root root -"
   ];
 
-  # 12. 确保目标系统内置 bootc 和 ostree 工具以支持后续的 bootc upgrade / rollback
+  # 13. 确保目标系统内置 bootc、ostree 与 skopeo 工具以支持后续的 bootc upgrade / rollback
   environment.systemPackages = with pkgs; [
     bootc
     ostree
@@ -276,7 +258,7 @@
     dosfstools
   ];
 
-  # 13. 默认优先使用标准 FHS 路径，同时保留 NixOS 系统路径以便 systemd 与核心组件正常解析
+  # 14. 默认优先使用标准 FHS 路径，同时保留 NixOS 系统路径以便 systemd 与核心组件正常解析
   environment.variables = {
     PATH = lib.mkForce "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/run/current-system/sw/bin";
   };
