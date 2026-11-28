@@ -179,6 +179,15 @@
 
   # 9. 保留 XFCE 桌面软件包，默认以命令行 multi-user.target 启动（需桌面时执行 sudo systemctl start display-manager）
   systemd.defaultUnit = lib.mkForce "multi-user.target";
+  environment.etc."containers/policy.json".text = ''
+  {
+    "default": [
+      {
+        "type": "insecureAcceptAnything"
+      }
+    ]
+  }
+'';
   environment.etc."../usr/lib/bootc/kargs.d/10-nixos.toml".text = ''
   kargs = [
     "rw",
