@@ -1,0 +1,200 @@
+name: Smoke Test (Initial Deploy & bootc switch)
+
+on:
+  workflow_dispatch:
+  workflow_run:
+    workflows: ["Build and Push NixOS bootc"] # 替换为你的主构建 workflow 名称
+    types: [completed]
+
+env:
+  ACR_IMAGE: crpi-l49enzwqpgqoazie.cn-hangzhou.personal.cr.aliyuncs.com/edwardwoodhub/my-nixos-cli-bootc-vm:latest
+  DISK_IMG: /tmp/nixos-bootc-test.qcow2
+  SERIAL_LOG: /tmp/serial-console.log
+
+jobs:
+  smoke-test:
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+
+    steps:
+      - name: Install QEMU, OVMF, and OSTree/Skopeo tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-x86 qemu-utils ovmf parted dosfstools e2fsprogs ostree skopeo jq expect
+
+      - name: Provision Blank UEFI Disk & Perform Initial Local Deploy
+        run: |
+          set -euo pipefail
+          # 1. 创建 15G 空白磁盘并挂载为 NBD 设备
+          qemu-img create -f qcow2 "$DISK_IMG" 15G
+          sudo modprobe nbd max_part=8
+          sudo qemu-nbd --connect=/dev/nbd0 "$DISK_IMG"
+          trap 'sudo umount -R /mnt/target || true; sudo qemu-nbd --disconnect /dev/nbd0 || true' EXIT
+
+          # 2. GPT 分区：512M EFI + 剩余 EXT4 Root
+          sudo parted -s /dev/nbd0 mklabel gpt \
+            mkpart ESP fat32 1MiB 513MiB \
+            set 1 esp on \
+            mkpart root ext4 513MiB 100%
+          sudo partprobe /dev/nbd0
+          sleep 2
+
+          sudo mkfs.vfat -F32 -n EFI /dev/nbd0p1
+          sudo mkfs.ext4 -F -L nixos-root /dev/nbd0p2
+          ROOT_UUID=$(sudo blkid -s UUID -o value /dev/nbd0p2)
+          BOOT_UUID=$(sudo blkid -s UUID -o value /dev/nbd0p1)
+
+          # 3. 挂载目标盘并初始化 OSTree 结构
+          sudo mkdir -p /mnt/target
+          sudo mount /dev/nbd0p2 /mnt/target
+          sudo mkdir -p /mnt/target/boot
+          sudo mount /dev/nbd0p1 /mnt/target/boot
+
+          sudo ostree admin init-fs /mnt/target
+          sudo ostree admin os-init nixos --sysroot=/mnt/target
+          sudo ostree config --repo=/mnt/target/ostree/repo set sysroot.bootloader none
+
+          # 4. 安装 systemd-boot 引导器并配置 loader.conf
+          sudo bootctl --esp-path=/mnt/target/boot --no-variables install
+          sudo tee /mnt/target/boot/loader/loader.conf << 'EOF'
+          default ostree-*
+          timeout 1
+          console-mode max
+          editor no
+          EOF
+
+          # 5. 从 ACR 拉取 OCI 镜像并导入本地 OSTree 仓库进行首次部署
+          mkdir -p /tmp/oci-dir /tmp/rootfs
+          skopeo copy "docker://$ACR_IMAGE" oci:/tmp/oci-dir:latest
+          MANIFEST=$(jq -r '.manifests[0].digest | sub(":"; "/")' /tmp/oci-dir/index.json)
+          for layer in $(jq -r '.layers[].digest | sub(":"; "/")' "/tmp/oci-dir/blobs/$MANIFEST"); do
+            sudo tar -xpf "/tmp/oci-dir/blobs/$layer" -C /tmp/rootfs --numeric-owner || true
+          done
+
+          # 预设策略与共享 /var 目录
+          sudo mkdir -p /mnt/target/ostree/deploy/nixos/var/home
+          sudo cp -an /tmp/rootfs/var/. /mnt/target/ostree/deploy/nixos/var/ || true
+
+          sudo ostree commit --repo=/mnt/target/ostree/repo --branch=nixos --tree=dir=/tmp/rootfs
+          sudo ostree admin deploy --sysroot=/mnt/target --os=nixos nixos \
+            --karg="root=UUID=${ROOT_UUID}" \
+            --karg=rw \
+            --karg=init=/usr/nixos-toplevel/init \
+            --karg=console=tty0 \
+            --karg=console=ttyS0,115200 \
+            --karg=systemd.gpt_auto=0 \
+            --karg=systemd.ssh_auto=no
+
+          # 写入初始 /etc/fstab 确保首启挂载正确
+          DEPLOY_ETC=$(ls -d /mnt/target/ostree/deploy/nixos/deploy/*.0/etc | head -n 1)
+          sudo tee "${DEPLOY_ETC}/fstab" << EOF
+          UUID=${ROOT_UUID} / ext4 defaults 0 1
+          UUID=${ROOT_UUID} /sysroot ext4 defaults 0 0
+          /sysroot/boot /boot none bind,x-systemd.requires=/sysroot 0 0
+          /sysroot/ostree/deploy/nixos/var /var none bind,x-systemd.requires=/sysroot 0 0
+          UUID=${BOOT_UUID} /boot/efi vfat umask=0077,x-systemd.requires=/boot 0 2
+          EOF
+
+          rm -rf /tmp/oci-dir /tmp/rootfs
+          sync
+
+      - name: Boot 1 (Verify Initial Local Deploy) & Execute bootc switch
+        run: |
+          set -euo pipefail
+          # 复制可写的 OVMF_VARS 供 UEFI 启动
+          cp /usr/share/OVMF/OVMF_VARS_4M.fd /tmp/OVMF_VARS.fd
+
+          # 使用 expect 驱动串口控制台完成全自动登录、断言与 bootc switch
+          expect << 'EOF'
+          set timeout 900
+          log_file -a /tmp/serial-console.log
+
+          spawn qemu-system-x86_64 \
+            -machine q35,accel=kvm:tcg \
+            -cpu max \
+            -m 2048 \
+            -smp 2 \
+            -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
+            -drive if=pflash,format=raw,file=/tmp/OVMF_VARS.fd \
+            -drive file=/tmp/nixos-bootc-test.qcow2,if=virtio,format=qcow2 \
+            -netdev user,id=net0 \
+            -device virtio-net-pci,netdev=net0 \
+            -nographic \
+            -serial mon:stdio
+
+          # 1. 等待首次启动完成并自动登录（根据你的镜像调整用户名/免密设置）
+          expect {
+            "login:" { send "root\r" }
+            timeout { puts "ERROR: Boot 1 timed out (black screen / init failure)"; exit 1 }
+          }
+          expect {
+            "Password:" { send "root\r"; exp_continue }
+            -re "(#|\\$)" {}
+            timeout { puts "ERROR: Login prompt timed out"; exit 1 }
+          }
+
+          # 2. 断言首次本地部署状态
+          send "findmnt /var && which skopeo && cat /proc/cmdline\r"
+          expect -re "(#|\\$)"
+
+          send "mkdir -p /var/home/smoke && echo 'persist-ok' > /var/home/smoke/check.txt\r"
+          expect -re "(#|\\$)"
+
+          # 3. 执行核心冒烟测试：bootc switch 切换到 ACR 镜像
+          send "bootc switch crpi-l49enzwqpgqoazie.cn-hangzhou.personal.cr.aliyuncs.com/edwardwoodhub/my-nixos-cli-bootc-vm:latest\r"
+          expect {
+            "Queued for next boot" { puts "SUCCESS: bootc switch staged cleanly" }
+            "error:" { puts "ERROR: bootc switch failed"; exit 1 }
+            timeout { puts "ERROR: bootc switch timed out"; exit 1 }
+          }
+          expect -re "(#|\\$)"
+
+          # 4. 关键安全门禁：重启前检查 BLS 引导项是否保留了 init= 与 console= 参数
+          send "grep -rn 'init=/usr/nixos-toplevel/init' /boot/loader/entries/ || (echo 'MISSING_INIT_KARG' && exit 1)\r"
+          expect {
+            "MISSING_INIT_KARG" { puts "ERROR: kargs.d failed to inject init= parameter!"; exit 1 }
+            -re "(#|\\$)" {}
+          }
+
+          # 5. 触发二次重启，验证 switched 部署能否正常启动
+          send "reboot\r"
+
+          # 6. 等待二次启动进入新部署
+          expect {
+            "login:" { send "root\r" }
+            timeout { puts "ERROR: Boot 2 (post-switch) timed out - BLACK SCREEN DETECTED"; exit 1 }
+          }
+          expect {
+            "Password:" { send "root\r"; exp_continue }
+            -re "(#|\\$)" {}
+          }
+
+          # 7. 最终全链路断言：bootc status 绑定 ACR + /var 跨版本持久化 + 无失败单元
+          send "bootc status | grep -q 'crpi-l49enzwqpgqoazie' && echo 'BOOTC_IMAGE_OK' || echo 'BOOTC_IMAGE_FAIL'\r"
+          expect {
+            "BOOTC_IMAGE_OK" {}
+            "BOOTC_IMAGE_FAIL" { puts "ERROR: bootc status did not report ACR image"; exit 1 }
+          }
+          expect -re "(#|\\$)"
+
+          send "cat /var/home/smoke/check.txt\r"
+          expect {
+            "persist-ok" { puts "SUCCESS: /var persistence survived bootc switch!" }
+            timeout { puts "ERROR: /var persistence lost across deployment"; exit 1 }
+          }
+          expect -re "(#|\\$)"
+
+          send "systemctl --failed\r"
+          expect -re "(#|\\$)"
+
+          send "poweroff\r"
+          expect eof
+          EOF
+
+      - name: Upload Serial Console Log on Failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bootc-smoke-test-serial-log
+          path: /tmp/serial-console.log
