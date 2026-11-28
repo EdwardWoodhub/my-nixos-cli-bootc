@@ -203,6 +203,7 @@ programs.nix-ld.enable = true;
     _7zz
     adwaita-icon-theme
     bandwhich
+    bootc
     btop
     curl
     fastfetch
@@ -224,11 +225,13 @@ programs.nix-ld.enable = true;
     mate.pluma
     meld   
     mesa
+    ostree
     perl
     podman
     python3
     regclient
     samba
+    skopeo
     tilix
     trojan-go
     uv
