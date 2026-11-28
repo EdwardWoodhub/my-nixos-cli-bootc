@@ -1,4 +1,4 @@
-name: Smoke Test Full E2E (LiveCD + Installed Bootc System)
+name: Smoke Test Full E2E
 
 on:
   workflow_run:
