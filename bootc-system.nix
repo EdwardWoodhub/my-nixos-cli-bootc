@@ -179,6 +179,14 @@
 
   # 9. 保留 XFCE 桌面软件包，默认以命令行 multi-user.target 启动（需桌面时执行 sudo systemctl start display-manager）
   systemd.defaultUnit = lib.mkForce "multi-user.target";
+  environment.etc."../usr/lib/bootc/kargs.d/10-nixos.toml".text = ''
+  kargs = [
+    "rw",
+    "init=/usr/nixos-toplevel/init",
+    "systemd.gpt_auto=0",
+    "systemd.ssh_auto=no"
+  ]
+'';
   systemd.mounts = [
   {
     what = "/sysroot/ostree/deploy/nixos/var";
