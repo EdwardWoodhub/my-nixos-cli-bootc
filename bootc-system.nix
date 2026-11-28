@@ -248,6 +248,7 @@
   environment.systemPackages = with pkgs; [
     bootc
     ostree
+    skopeo
     util-linux
     e2fsprogs
     dosfstools
