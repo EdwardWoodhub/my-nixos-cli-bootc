@@ -7,7 +7,7 @@ on:
     types: [completed]
 
 env:
-  ACR_IMAGE: crpi-l49enzwqpgqoazie.cn-hangzhou.personal.cr.aliyuncs.com/edwardwoodhub/my-nixos-cli-bootc-vm:latest
+  GHCR_IMAGE: ghcr.io/${{ github.repository }}:latest
   DISK_IMG: /tmp/nixos-bootc-test.qcow2
   SERIAL_LOG: /tmp/serial-console.log
 
@@ -16,12 +16,29 @@ jobs:
     if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 35
+    permissions:
+      contents: read
+      packages: read
 
     steps:
       - name: Install QEMU, OVMF, and OSTree/Skopeo tools
         run: |
           sudo apt-get update
           sudo apt-get install -y qemu-system-x86 qemu-utils ovmf parted dosfstools e2fsprogs ostree skopeo jq expect
+
+      - name: Configure Registry Policy & GHCR Auth (if private)
+        run: |
+          mkdir -p "$HOME/.config/containers"
+          cat > "$HOME/.config/containers/policy.json" << 'EOF'
+          {
+            "default": [
+              {
+                "type": "insecureAcceptAnything"
+              }
+            ]
+          }
+          EOF
+          skopeo login ghcr.io -u "${{ github.actor }}" -p "${{ secrets.GITHUB_TOKEN }}"
 
       - name: Provision Blank UEFI Disk & Perform Initial Local Deploy
         run: |
@@ -64,15 +81,15 @@ jobs:
           editor no
           EOF
 
-          # 5. 从 ACR 拉取 OCI 镜像并导入本地 OSTree 仓库进行首次部署
+          # 5. 从 GHCR 拉取 OCI 镜像并导入本地 OSTree 仓库进行首次部署
           mkdir -p /tmp/oci-dir /tmp/rootfs
-          skopeo copy "docker://$ACR_IMAGE" oci:/tmp/oci-dir:latest
+          skopeo copy "docker://$GHCR_IMAGE" oci:/tmp/oci-dir:latest
           MANIFEST=$(jq -r '.manifests[0].digest | sub(":"; "/")' /tmp/oci-dir/index.json)
           for layer in $(jq -r '.layers[].digest | sub(":"; "/")' "/tmp/oci-dir/blobs/$MANIFEST"); do
             sudo tar -xpf "/tmp/oci-dir/blobs/$layer" -C /tmp/rootfs --numeric-owner || true
           done
 
-          # 预设策略与共享 /var 目录
+          # 预设共享 /var 目录
           sudo mkdir -p /mnt/target/ostree/deploy/nixos/var/home
           sudo cp -an /tmp/rootfs/var/. /mnt/target/ostree/deploy/nixos/var/ || true
 
@@ -100,15 +117,21 @@ jobs:
           sync
 
       - name: Boot 1 (Verify Initial Local Deploy) & Execute bootc switch
+        env:
+          GHCR_IMAGE: ${{ env.GHCR_IMAGE }}
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          # 复制可写的 OVMF_VARS 供 UEFI 启动
           cp /usr/share/OVMF/OVMF_VARS_4M.fd /tmp/OVMF_VARS.fd
 
-          # 使用 expect 驱动串口控制台完成全自动登录、断言与 bootc switch
           expect << 'EOF'
           set timeout 900
           log_file -a /tmp/serial-console.log
+
+          set ghcr_image $env(GHCR_IMAGE)
+          set ghcr_user $env(GHCR_USER)
+          set ghcr_token $env(GHCR_TOKEN)
 
           spawn qemu-system-x86_64 \
             -machine q35,accel=kvm:tcg \
@@ -123,7 +146,7 @@ jobs:
             -nographic \
             -serial mon:stdio
 
-          # 1. 等待首次启动完成并自动登录（根据你的镜像调整用户名/免密设置）
+          # 1. 等待首次启动完成并登录（按需修改用户名/密码）
           expect {
             "login:" { send "root\r" }
             timeout { puts "ERROR: Boot 1 timed out (black screen / init failure)"; exit 1 }
@@ -134,15 +157,18 @@ jobs:
             timeout { puts "ERROR: Login prompt timed out"; exit 1 }
           }
 
-          # 2. 断言首次本地部署状态
+          # 2. 断言首次本地部署状态并写入持久化测试标记
           send "findmnt /var && which skopeo && cat /proc/cmdline\r"
           expect -re "(#|\\$)"
 
           send "mkdir -p /var/home/smoke && echo 'persist-ok' > /var/home/smoke/check.txt\r"
           expect -re "(#|\\$)"
 
-          # 3. 执行核心冒烟测试：bootc switch 切换到 ACR 镜像
-          send "bootc switch crpi-l49enzwqpgqoazie.cn-hangzhou.personal.cr.aliyuncs.com/edwardwoodhub/my-nixos-cli-bootc-vm:latest\r"
+          # 3. 写入 GHCR 凭据（兼容私有仓库）并执行 bootc switch
+          send "mkdir -p /run/containers/0 && skopeo login ghcr.io -u '$ghcr_user' -p '$ghcr_token' --authfile /run/containers/0/auth.json\r"
+          expect -re "(#|\\$)"
+
+          send "bootc switch '$ghcr_image'\r"
           expect {
             "Queued for next boot" { puts "SUCCESS: bootc switch staged cleanly" }
             "error:" { puts "ERROR: bootc switch failed"; exit 1 }
@@ -150,17 +176,16 @@ jobs:
           }
           expect -re "(#|\\$)"
 
-          # 4. 关键安全门禁：重启前检查 BLS 引导项是否保留了 init= 与 console= 参数
+          # 4. 重启前检查 BLS 引导项是否保留了 init= 参数
           send "grep -rn 'init=/usr/nixos-toplevel/init' /boot/loader/entries/ || (echo 'MISSING_INIT_KARG' && exit 1)\r"
           expect {
             "MISSING_INIT_KARG" { puts "ERROR: kargs.d failed to inject init= parameter!"; exit 1 }
             -re "(#|\\$)" {}
           }
 
-          # 5. 触发二次重启，验证 switched 部署能否正常启动
+          # 5. 二次重启验证 switched 部署能否正常启动
           send "reboot\r"
 
-          # 6. 等待二次启动进入新部署
           expect {
             "login:" { send "root\r" }
             timeout { puts "ERROR: Boot 2 (post-switch) timed out - BLACK SCREEN DETECTED"; exit 1 }
@@ -170,11 +195,11 @@ jobs:
             -re "(#|\\$)" {}
           }
 
-          # 7. 最终全链路断言：bootc status 绑定 ACR + /var 跨版本持久化 + 无失败单元
-          send "bootc status | grep -q 'crpi-l49enzwqpgqoazie' && echo 'BOOTC_IMAGE_OK' || echo 'BOOTC_IMAGE_FAIL'\r"
+          # 6. 最终全链路断言：bootc status 绑定 GHCR + /var 跨版本持久化 + 无失败服务
+          send "bootc status | grep -q 'ghcr.io' && echo 'BOOTC_IMAGE_OK' || echo 'BOOTC_IMAGE_FAIL'\r"
           expect {
             "BOOTC_IMAGE_OK" {}
-            "BOOTC_IMAGE_FAIL" { puts "ERROR: bootc status did not report ACR image"; exit 1 }
+            "BOOTC_IMAGE_FAIL" { puts "ERROR: bootc status did not report GHCR image"; exit 1 }
           }
           expect -re "(#|\\$)"
 
