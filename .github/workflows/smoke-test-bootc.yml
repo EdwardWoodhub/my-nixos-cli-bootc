@@ -1,9 +1,9 @@
-name: Smoke Test (Initial Deploy & bootc switch)
+name: Smoke Test bootc
 
 on:
   workflow_dispatch:
   workflow_run:
-    workflows: ["Build and Push NixOS bootc"] # 替换为你的主构建 workflow 名称
+    workflows: ["Smoke Test Full E2E"] # 替换为你的主构建 workflow 名称
     types: [completed]
 
 env:
