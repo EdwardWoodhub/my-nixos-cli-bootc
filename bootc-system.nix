@@ -179,6 +179,26 @@
 
   # 9. 保留 XFCE 桌面软件包，默认以命令行 multi-user.target 启动（需桌面时执行 sudo systemctl start display-manager）
   systemd.defaultUnit = lib.mkForce "multi-user.target";
+  systemd.mounts = [
+  {
+    what = "/sysroot/ostree/deploy/nixos/var";
+    where = "/var";
+    type = "none";
+    options = "bind";
+    wantedBy = [ "local-fs.target" ];
+    requires = [ "sysroot.mount" ];
+    after = [ "sysroot.mount" ];
+  }
+  {
+    what = "/sysroot/boot";
+    where = "/boot";
+    type = "none";
+    options = "bind";
+    wantedBy = [ "local-fs.target" ];
+    requires = [ "sysroot.mount" ];
+    after = [ "sysroot.mount" ];
+  }
+];
   systemd.services."display-manager".enable = lib.mkForce false;
   boot.initrd.kernelModules = [ "vmwgfx" ];
   services.xserver.videoDrivers = [ "vmware" "modesetting" ];
