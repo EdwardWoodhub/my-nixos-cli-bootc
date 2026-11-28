@@ -203,7 +203,7 @@ programs.nix-ld.enable = true;
     _7zz
     adwaita-icon-theme
     bandwhich
-    bootc
+#   bootc
     btop
     curl
     fastfetch
@@ -225,7 +225,7 @@ programs.nix-ld.enable = true;
     mate.pluma
     meld   
     mesa
-    ostree
+#   ostree
     perl
     podman
     python3
