@@ -216,6 +216,10 @@
     after = [ "sysroot.mount" ];
   }
 ];
+  systemd.services."ostree-finalize-staged".serviceConfig.ExecStop = lib.mkForce [
+  ""
+  "${pkgs.ostree}/bin/ostree admin finalize-staged"
+];
   systemd.services."display-manager".enable = lib.mkForce false;
   boot.initrd.kernelModules = [ "vmwgfx" ];
   services.xserver.videoDrivers = [ "vmware" "modesetting" ];
