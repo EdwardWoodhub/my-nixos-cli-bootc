@@ -231,7 +231,7 @@ programs.nix-ld.enable = true;
     python3
     regclient
     samba
-    skopeo
+#   skopeo
     tilix
     trojan-go
     uv
