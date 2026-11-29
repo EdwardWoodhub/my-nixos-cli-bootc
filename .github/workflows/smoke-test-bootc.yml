@@ -3,7 +3,7 @@ name: Smoke Test (Initial Deploy & bootc switch)
 on:
   workflow_dispatch:
   workflow_run:
-    workflows: ["Smoke Test Full E2E"] # 替换为你的第 2 步 smoke-test 工作流第一行的 name
+    workflows: ["Smoke Test"] # 替换为你的第 2 步 smoke-test 工作流第一行的 name
     types: [completed]
 
 env:
@@ -24,7 +24,7 @@ jobs:
       - name: Install QEMU, OVMF, and OSTree/Skopeo tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y qemu-system-x86 qemu-utils ovmf parted dosfstools e2fsprogs ostree skopeo jq expect
+          sudo apt-get install -y qemu-system-x86 qemu-utils ovmf parted dosfstools e2fsprogs ostree skopeo jq expect systemd-boot
 
       - name: Configure Registry Policy & GHCR Auth (if private)
         run: |
