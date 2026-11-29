@@ -182,7 +182,7 @@
   boot.initrd.kernelModules = [ "vmwgfx" ];
   services.xserver.videoDrivers = [ "vmware" "modesetting" ];
 
-  # 10. 固化 bootc 升级所需的内核参数、容器签名策略、跨版本 /var 绑定挂载与 staged 服务路径
+  # 10. 固化 bootc 升级所需的内核参数、容器签名策略、跨版本 /var 绑定挂载与 staged 服务权限
   environment.etc."../usr/lib/bootc/kargs.d/10-nixos.toml".text = ''
     kargs = [
       "rw",
@@ -215,10 +215,20 @@
     }
   ];
 
-  systemd.services."ostree-finalize-staged".serviceConfig.ExecStop = lib.mkForce [
-    ""
-    "${pkgs.ostree}/bin/ostree admin finalize-staged"
-  ];
+  systemd.services."ostree-finalize-staged" = {
+    serviceConfig = {
+      ProtectSystem = lib.mkForce "no";
+      ReadWritePaths = [ "/sysroot" "/boot" ];
+      ExecStartPre = lib.mkForce [
+        "-${pkgs.util-linux}/bin/mount -o remount,rw /sysroot"
+        "-${pkgs.util-linux}/bin/mount -o remount,rw /boot"
+      ];
+      ExecStop = lib.mkForce [
+        ""
+        "${pkgs.ostree}/bin/ostree admin finalize-staged"
+      ];
+    };
+  };
 
   # 11. 强制将 getty@tty1/tty2 挂载到 multi-user.target
   systemd.services."getty@tty1" = {
