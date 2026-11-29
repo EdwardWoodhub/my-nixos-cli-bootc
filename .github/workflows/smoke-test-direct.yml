@@ -121,11 +121,15 @@ jobs:
           transient = true
           PREP_EOF
 
+          # 提供 bootupctl 垫片，跳过 bootc 对外部 bootupd 的强依赖（后续由 bootctl 安装实际引导）
+          mkdir -p /usr/local/bin
+          printf '#!/bin/sh\nexit 0\n' > /usr/local/bin/bootupctl
+          chmod +x /usr/local/bin/bootupctl
+
           bootc install to-filesystem \
             --source-imgref "$OCI_IMAGE" \
             --stateroot nixos \
             --generic-image \
-            --bootloader=none \
             --karg="root=UUID=${ROOT_UUID}" \
             --karg="rw" \
             --karg="init=/usr/nixos-toplevel/init" \
