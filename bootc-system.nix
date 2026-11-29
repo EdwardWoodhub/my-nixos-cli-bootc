@@ -217,6 +217,8 @@
 
   systemd.services."ostree-finalize-staged" = {
     description = "Finalize staged ostree deployment";
+    after = [ "sysroot.mount" "ostree-boot-link.service" ];
+    requires = [ "sysroot.mount" ];
     serviceConfig = {
       Type = "oneshot";
       RemainAfterExit = true;
@@ -229,6 +231,8 @@
       ExecStart = lib.mkForce "${pkgs.coreutils}/bin/true";
       ExecStop = lib.mkForce [
         ""
+        "-${pkgs.util-linux}/bin/mount -o remount,rw /sysroot"
+        "-${pkgs.util-linux}/bin/mount -o remount,rw /boot"
         "${pkgs.ostree}/bin/ostree admin finalize-staged"
       ];
       ExecStopPost = lib.mkForce "${pkgs.writeShellScript "sync-ostree-to-esp" ''
