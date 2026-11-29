@@ -182,7 +182,7 @@
   boot.initrd.kernelModules = [ "vmwgfx" ];
   services.xserver.videoDrivers = [ "vmware" "modesetting" ];
 
-  # 10. 固化 bootc 升级所需的内核参数、容器签名策略、跨版本 /var 绑定挂载与 staged 服务权限
+  # 10. 固化 bootc 升级所需的内核参数、容器签名策略、跨版本 /var 绑定挂载与 staged 服务定义
   environment.etc."../usr/lib/bootc/kargs.d/10-nixos.toml".text = ''
     kargs = [
       "rw",
@@ -216,13 +216,17 @@
   ];
 
   systemd.services."ostree-finalize-staged" = {
+    description = "Finalize staged ostree deployment";
     serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
       ProtectSystem = lib.mkForce "no";
       ReadWritePaths = [ "/sysroot" "/boot" ];
       ExecStartPre = lib.mkForce [
         "-${pkgs.util-linux}/bin/mount -o remount,rw /sysroot"
         "-${pkgs.util-linux}/bin/mount -o remount,rw /boot"
       ];
+      ExecStart = lib.mkForce "${pkgs.coreutils}/bin/true";
       ExecStop = lib.mkForce [
         ""
         "${pkgs.ostree}/bin/ostree admin finalize-staged"
