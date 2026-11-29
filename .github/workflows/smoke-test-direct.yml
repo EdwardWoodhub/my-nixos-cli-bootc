@@ -85,7 +85,6 @@ jobs:
           GHCR_USER = os.environ["GHCR_USER"]
           GHCR_TOKEN = os.environ["GHCR_TOKEN"]
 
-          # Phase 1：直接使用 LiveCD 内置的 bootc install to-filesystem 单次拉取完成落盘与远程源绑定
           deploy_script = r"""#!/usr/bin/env bash
           set -euxo pipefail
           trap 'printf "\n%s_%s\n" "DEPLOY" "FAILED"' ERR
@@ -110,6 +109,16 @@ jobs:
 
           mkdir -p /run/containers/0
           skopeo login ghcr.io -u "$GHCR_USER" -p "$GHCR_TOKEN" --authfile /run/containers/0/auth.json
+
+          # 补齐 LiveCD 宿主机所需的 /etc/ostree/prepare-root.conf
+          mkdir -p /etc/ostree
+          cat << 'PREP_EOF' > /etc/ostree/prepare-root.conf
+          [composefs]
+          enabled = no
+
+          [root]
+          transient = true
+          PREP_EOF
 
           bootc install to-filesystem \
             --source-imgref "$OCI_IMAGE" \
