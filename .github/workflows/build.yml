@@ -11,6 +11,7 @@ on:
       - "**.md"
       - '.github/workflows/smoke-test.yml'
       - '.github/workflows/smoke-test-bootc.yml'
+      - '.github/workflows/smoke-test-direct.yml'
       - '.github/workflows/sync-acr.yml'
 
   workflow_dispatch:
