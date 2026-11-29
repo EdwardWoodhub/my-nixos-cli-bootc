@@ -1,9 +1,9 @@
-name: Smoke Test bootc
+name: Smoke Test (Initial Deploy & bootc switch)
 
 on:
   workflow_dispatch:
   workflow_run:
-    workflows: ["Smoke Test Full E2E"] # 替换为你的主构建 workflow 名称
+    workflows: ["Smoke Test Full E2E"] # 替换为你的第 2 步 smoke-test 工作流第一行的 name
     types: [completed]
 
 env:
@@ -49,7 +49,7 @@ jobs:
           sudo qemu-nbd --connect=/dev/nbd0 "$DISK_IMG"
           trap 'sudo umount -R /mnt/target || true; sudo qemu-nbd --disconnect /dev/nbd0 || true' EXIT
 
-          # 2. GPT 分区：512M EFI + 剩余 EXT4 Root
+          # 2. GPT 分区：512M EFI (FAT32) + 剩余 Root (EXT4)
           sudo parted -s /dev/nbd0 mklabel gpt \
             mkpart ESP fat32 1MiB 513MiB \
             set 1 esp on \
@@ -62,19 +62,19 @@ jobs:
           ROOT_UUID=$(sudo blkid -s UUID -o value /dev/nbd0p2)
           BOOT_UUID=$(sudo blkid -s UUID -o value /dev/nbd0p1)
 
-          # 3. 挂载目标盘并初始化 OSTree 结构
+          # 3. 挂载目标盘：EXT4 挂 /mnt/target（/boot 留在 EXT4），FAT32 ESP 挂 /mnt/target/boot/efi
           sudo mkdir -p /mnt/target
           sudo mount /dev/nbd0p2 /mnt/target
-          sudo mkdir -p /mnt/target/boot
-          sudo mount /dev/nbd0p1 /mnt/target/boot
+          sudo mkdir -p /mnt/target/boot/efi
+          sudo mount /dev/nbd0p1 /mnt/target/boot/efi
 
           sudo ostree admin init-fs /mnt/target
           sudo ostree admin os-init nixos --sysroot=/mnt/target
           sudo ostree config --repo=/mnt/target/ostree/repo set sysroot.bootloader none
 
-          # 4. 安装 systemd-boot 引导器并配置 loader.conf
-          sudo bootctl --esp-path=/mnt/target/boot --no-variables install
-          sudo tee /mnt/target/boot/loader/loader.conf << 'EOF'
+          # 4. 安装 systemd-boot 引导器到 /boot/efi（ESP 分区）并配置 loader.conf
+          sudo bootctl --esp-path=/mnt/target/boot/efi --no-variables install
+          sudo tee /mnt/target/boot/efi/loader/loader.conf << 'EOF'
           default ostree-*
           timeout 1
           console-mode max
@@ -102,6 +102,11 @@ jobs:
             --karg=console=ttyS0,115200 \
             --karg=systemd.gpt_auto=0 \
             --karg=systemd.ssh_auto=no
+
+          # 6. 同步 OSTree 生成的 BLS 条目与内核文件到 ESP (/boot/efi) 供 systemd-boot 引导
+          sudo cp -r /mnt/target/boot/loader/entries/* /mnt/target/boot/efi/loader/entries/
+          sudo mkdir -p /mnt/target/boot/efi/ostree
+          sudo cp -r /mnt/target/boot/ostree/* /mnt/target/boot/efi/ostree/
 
           # 写入初始 /etc/fstab 确保首启挂载正确
           DEPLOY_ETC=$(ls -d /mnt/target/ostree/deploy/nixos/deploy/*.0/etc | head -n 1)
@@ -176,12 +181,15 @@ jobs:
           }
           expect -re "(#|\\$)"
 
-          # 4. 重启前检查 BLS 引导项是否保留了 init= 参数
+          # 4. 重启前检查 BLS 引导项是否保留了 init= 参数，并同步新版内核与 BLS 条目到 ESP
           send "grep -rn 'init=/usr/nixos-toplevel/init' /boot/loader/entries/ || (echo 'MISSING_INIT_KARG' && exit 1)\r"
           expect {
             "MISSING_INIT_KARG" { puts "ERROR: kargs.d failed to inject init= parameter!"; exit 1 }
             -re "(#|\\$)" {}
           }
+
+          send "cp -rf /boot/loader/entries/* /boot/efi/loader/entries/ && cp -rf /boot/ostree/* /boot/efi/ostree/ && sync\r"
+          expect -re "(#|\\$)"
 
           # 5. 二次重启验证 switched 部署能否正常启动
           send "reboot\r"
