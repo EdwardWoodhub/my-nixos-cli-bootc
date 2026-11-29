@@ -7,7 +7,7 @@ on:
     types: [completed]
 
 env:
-  GHCR_IMAGE: ghcr.io/${{ github.repository }}:latest
+  GHCR_IMAGE: ghcr.io/edwardwoodhub/my-nixos-cli-bootc:latest
   DISK_IMG: /tmp/nixos-bootc-test.qcow2
   SERIAL_LOG: /tmp/serial-console.log
 
