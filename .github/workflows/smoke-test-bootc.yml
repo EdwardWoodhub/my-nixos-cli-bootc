@@ -350,6 +350,9 @@ jobs:
                                       f"skopeo login ghcr.io -u '{GHCR_USER}' -p '{GHCR_TOKEN}' --authfile /run/containers/0/auth.json; "
                                       f"bootc switch '{BOOTC_TARGET}'; "
                                       "bootc status; "
+                                      "mount -o remount,rw /sysroot; "
+                                      "mount -o remount,rw /boot; "
+                                      "ostree admin finalize-staged; "
                                       "sync; "
                                       "printf '\\n%s_%s\\n' 'SWITCH_STAGED' 'OK'; "
                                       "poweroff\n"
@@ -380,7 +383,7 @@ jobs:
 
                           if mode == "switch" and "SWITCH_STAGED_OK" in buffer:
                               proc.wait(timeout=60)
-                              print("\n[SUCCESS] 阶段 2 完成：bootc switch 已暂存并在安全关机时触发 finalize-staged！")
+                              print("\n[SUCCESS] 阶段 2 完成：bootc switch 已完成 finalize-staged 落盘并安全关机！")
                               return
 
                           if mode == "verify_switched" and "BOOTC_SWITCH_E2E_PASSED" in buffer:
