@@ -305,6 +305,8 @@ jobs:
                                       f"bootc switch '{BOOTC_TARGET}'; "
                                       "bootc status; "
                                       "grep -rn 'init=/usr/nixos-toplevel/init' /boot/loader/entries/; "
+                                      "mountpoint -q /boot/efi || mount /dev/vda1 /boot/efi; "
+                                      "mkdir -p /boot/efi/ostree /boot/efi/loader/entries; "
                                       "cp -rf /boot/ostree/* /boot/efi/ostree/; "
                                       "cp -rf /boot/loader/entries/* /boot/efi/loader/entries/; "
                                       "sync; "
