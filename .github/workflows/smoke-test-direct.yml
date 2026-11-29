@@ -110,7 +110,8 @@ jobs:
           mkdir -p /run/containers/0
           skopeo login ghcr.io -u "$GHCR_USER" -p "$GHCR_TOKEN" --authfile /run/containers/0/auth.json
 
-          # 补齐 LiveCD 宿主机所需的 /etc/ostree/prepare-root.conf
+          # 解除 LiveCD 中指向 /nix/store 的只读目录软链接并写入 prepare-root.conf
+          rm -rf /etc/ostree
           mkdir -p /etc/ostree
           cat << 'PREP_EOF' > /etc/ostree/prepare-root.conf
           [composefs]
