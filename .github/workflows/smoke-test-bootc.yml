@@ -1,233 +1,360 @@
-name: Smoke Test (Initial Deploy & bootc switch)
+name: Smoke Test Bootc Switch E2E
 
 on:
-  workflow_dispatch:
   workflow_run:
-    workflows: ["Smoke Test"] # 替换为你的第 2 步 smoke-test 工作流第一行的 name
-    types: [completed]
+    workflows: ["Smoke Test Full E2E"]
+    types:
+      - completed
+
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "指定要测试的 Release Tag（留空则自动拉取最新 Release）"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+  packages: read
 
 env:
-  GHCR_IMAGE: ghcr.io/edwardwoodhub/my-nixos-cli-bootc-vm:latest
-  DISK_IMG: /tmp/nixos-bootc-test.qcow2
-  SERIAL_LOG: /tmp/serial-console.log
+  IMAGE_NAME: my-nixos-cli-bootc-vm
+  OCI_IMAGE: docker://ghcr.io/edwardwoodhub/my-nixos-cli-bootc-vm:latest
+  BOOTC_TARGET: ghcr.io/edwardwoodhub/my-nixos-cli-bootc-vm:latest
 
 jobs:
-  smoke-test:
-    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 35
-    permissions:
-      contents: read
-      packages: read
+  smoke-test-bootc-switch:
+    runs-on: ubuntu-24.04
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success')
 
     steps:
-      - name: Install QEMU, OVMF, and OSTree/Skopeo tools
+      - name: Install QEMU, OVMF, and ISO Inspection Tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y qemu-system-x86 qemu-utils ovmf parted dosfstools e2fsprogs ostree skopeo jq expect systemd-boot
+          sudo apt-get install -y qemu-system-x86 qemu-utils ovmf xorriso gh
 
-      - name: Configure Registry Policy & GHCR Auth (if private)
-        run: |
-          mkdir -p "$HOME/.config/containers"
-          cat > "$HOME/.config/containers/policy.json" << 'EOF'
-          {
-            "default": [
-              {
-                "type": "insecureAcceptAnything"
-              }
-            ]
-          }
-          EOF
-          skopeo login ghcr.io -u "${{ github.actor }}" -p "${{ secrets.GITHUB_TOKEN }}"
-
-      - name: Provision Blank UEFI Disk & Perform Initial Local Deploy
-        run: |
-          set -euo pipefail
-          # 1. 创建 15G 空白磁盘并挂载为 NBD 设备
-          qemu-img create -f qcow2 "$DISK_IMG" 15G
-          sudo modprobe nbd max_part=8
-          sudo qemu-nbd --connect=/dev/nbd0 "$DISK_IMG"
-          trap 'sudo umount -R /mnt/target || true; sudo qemu-nbd --disconnect /dev/nbd0 || true' EXIT
-
-          # 2. GPT 分区：512M EFI (FAT32) + 剩余 Root (EXT4)
-          sudo parted -s /dev/nbd0 mklabel gpt \
-            mkpart ESP fat32 1MiB 513MiB \
-            set 1 esp on \
-            mkpart root ext4 513MiB 100%
-          sudo partprobe /dev/nbd0
-          sleep 2
-
-          sudo mkfs.vfat -F32 -n EFI /dev/nbd0p1
-          sudo mkfs.ext4 -F -L nixos-root /dev/nbd0p2
-          ROOT_UUID=$(sudo blkid -s UUID -o value /dev/nbd0p2)
-          BOOT_UUID=$(sudo blkid -s UUID -o value /dev/nbd0p1)
-
-          # 3. 挂载目标盘：EXT4 挂 /mnt/target（/boot 留在 EXT4），FAT32 ESP 挂 /mnt/target/boot/efi
-          sudo mkdir -p /mnt/target
-          sudo mount /dev/nbd0p2 /mnt/target
-          sudo mkdir -p /mnt/target/boot/efi
-          sudo mount /dev/nbd0p1 /mnt/target/boot/efi
-
-          sudo ostree admin init-fs /mnt/target
-          sudo ostree admin os-init nixos --sysroot=/mnt/target
-          sudo ostree config --repo=/mnt/target/ostree/repo set sysroot.bootloader none
-
-          # 4. 安装 systemd-boot 引导器到 /boot/efi（ESP 分区）并配置 loader.conf
-          sudo bootctl --esp-path=/mnt/target/boot/efi --no-variables install
-          sudo tee /mnt/target/boot/efi/loader/loader.conf << 'EOF'
-          default ostree-*
-          timeout 1
-          console-mode max
-          editor no
-          EOF
-
-          # 5. 从 GHCR 拉取 OCI 镜像并导入本地 OSTree 仓库进行首次部署
-          mkdir -p /tmp/oci-dir /tmp/rootfs
-          skopeo copy "docker://$GHCR_IMAGE" oci:/tmp/oci-dir:latest
-          MANIFEST=$(jq -r '.manifests[0].digest | sub(":"; "/")' /tmp/oci-dir/index.json)
-          for layer in $(jq -r '.layers[].digest | sub(":"; "/")' "/tmp/oci-dir/blobs/$MANIFEST"); do
-            sudo tar -xpf "/tmp/oci-dir/blobs/$layer" -C /tmp/rootfs --numeric-owner || true
-          done
-
-          # 预设共享 /var 目录
-          sudo mkdir -p /mnt/target/ostree/deploy/nixos/var/home
-          sudo cp -an /tmp/rootfs/var/. /mnt/target/ostree/deploy/nixos/var/ || true
-
-          sudo ostree commit --repo=/mnt/target/ostree/repo --branch=nixos --tree=dir=/tmp/rootfs
-          sudo ostree admin deploy --sysroot=/mnt/target --os=nixos nixos \
-            --karg="root=UUID=${ROOT_UUID}" \
-            --karg=rw \
-            --karg=init=/usr/nixos-toplevel/init \
-            --karg=console=tty0 \
-            --karg=console=ttyS0,115200 \
-            --karg=systemd.gpt_auto=0 \
-            --karg=systemd.ssh_auto=no
-
-          # 6. 同步 OSTree 生成的 BLS 条目与内核文件到 ESP (/boot/efi) 供 systemd-boot 引导
-          sudo cp -r /mnt/target/boot/loader/entries/* /mnt/target/boot/efi/loader/entries/
-          sudo mkdir -p /mnt/target/boot/efi/ostree
-          sudo cp -r /mnt/target/boot/ostree/* /mnt/target/boot/efi/ostree/
-
-          # 写入初始 /etc/fstab 确保首启挂载正确
-          DEPLOY_ETC=$(ls -d /mnt/target/ostree/deploy/nixos/deploy/*.0/etc | head -n 1)
-          sudo tee "${DEPLOY_ETC}/fstab" << EOF
-          UUID=${ROOT_UUID} / ext4 defaults 0 1
-          UUID=${ROOT_UUID} /sysroot ext4 defaults 0 0
-          /sysroot/boot /boot none bind,x-systemd.requires=/sysroot 0 0
-          /sysroot/ostree/deploy/nixos/var /var none bind,x-systemd.requires=/sysroot 0 0
-          UUID=${BOOT_UUID} /boot/efi vfat umask=0077,x-systemd.requires=/boot 0 2
-          EOF
-
-          rm -rf /tmp/oci-dir /tmp/rootfs
-          sync
-
-      - name: Boot 1 (Verify Initial Local Deploy) & Execute bootc switch
+      - name: Download Latest Release ISO Parts and Reassemble
         env:
-          GHCR_IMAGE: ${{ env.GHCR_IMAGE }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+        run: |
+          if [ -n "$INPUT_TAG" ]; then
+            LATEST_TAG="$INPUT_TAG"
+          else
+            echo ">>> 获取最新 Release 信息..."
+            LATEST_TAG=$(gh release list --repo "${{ github.repository }}" --limit 1 --json tagName -q '.[0].tagName')
+          fi
+
+          if [ -z "$LATEST_TAG" ]; then
+            echo "[ERROR] 未找到可用的 Release Tag！" >&2
+            exit 1
+          fi
+
+          echo ">>> 正在下载 Release: $LATEST_TAG"
+          gh release download "$LATEST_TAG" \
+            --repo "${{ github.repository }}" \
+            --pattern "${{ env.IMAGE_NAME }}.iso.part-*"
+
+          echo ">>> 合并分卷恢复完整 ISO..."
+          cat ${{ env.IMAGE_NAME }}.iso.part-* > ${{ env.IMAGE_NAME }}.iso
+          rm -f ${{ env.IMAGE_NAME }}.iso.part-*
+          ls -lh ${{ env.IMAGE_NAME }}.iso
+
+      - name: Full E2E Bootc Switch Test (LiveCD Deploy -> Cold Boot -> bootc switch -> Post-Switch Boot)
+        env:
           GHCR_USER: ${{ github.actor }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          set -euo pipefail
-          cp /usr/share/OVMF/OVMF_VARS_4M.fd /tmp/OVMF_VARS.fd
+          if [ -e /dev/kvm ]; then
+            sudo chmod 666 /dev/kvm
+          fi
+          cp /usr/share/OVMF/OVMF_VARS_4M.fd ./OVMF_VARS.fd
+          qemu-img create -f qcow2 ./target-disk.qcow2 40G
 
-          expect << 'EOF'
-          set timeout 900
-          log_file -a /tmp/serial-console.log
+          python3 - << 'PY_EOF'
+          import subprocess, time, sys, os, select, base64
 
-          set ghcr_image $env(GHCR_IMAGE)
-          set ghcr_user $env(GHCR_USER)
-          set ghcr_token $env(GHCR_TOKEN)
+          KVM_ARGS = ["-enable-kvm", "-cpu", "host"] if os.access("/dev/kvm", os.R_OK | os.W_OK) else ["-cpu", "max"]
+          OCI_IMAGE = os.environ["OCI_IMAGE"]
+          BOOTC_TARGET = os.environ["BOOTC_TARGET"]
+          GHCR_USER = os.environ["GHCR_USER"]
+          GHCR_TOKEN = os.environ["GHCR_TOKEN"]
 
-          spawn qemu-system-x86_64 \
-            -machine q35,accel=kvm:tcg \
-            -cpu max \
-            -m 2048 \
-            -smp 2 \
-            -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
-            -drive if=pflash,format=raw,file=/tmp/OVMF_VARS.fd \
-            -drive file=/tmp/nixos-bootc-test.qcow2,if=virtio,format=qcow2 \
-            -netdev user,id=net0 \
-            -device virtio-net-pci,netdev=net0 \
-            -nographic \
-            -serial mon:stdio
+          deploy_script = r"""#!/usr/bin/env bash
+          set -euxo pipefail
+          trap 'printf "\n%s_%s\n" "DEPLOY" "FAILED"' ERR
 
-          # 1. 等待首次启动完成并登录（按需修改用户名/密码）
-          expect {
-            "login:" { send "root\r" }
-            timeout { puts "ERROR: Boot 1 timed out (black screen / init failure)"; exit 1 }
-          }
-          expect {
-            "Password:" { send "root\r"; exp_continue }
-            -re "(#|\\$)" {}
-            timeout { puts "ERROR: Login prompt timed out"; exit 1 }
-          }
+          parted -s /dev/vda mklabel gpt
+          parted -s /dev/vda mkpart EFI fat32 1MiB 513MiB
+          parted -s /dev/vda set 1 esp on
+          parted -s /dev/vda mkpart primary ext4 513MiB 100%
 
-          # 2. 断言首次本地部署状态并写入持久化测试标记
-          send "findmnt /var && which skopeo && cat /proc/cmdline\r"
-          expect -re "(#|\\$)"
+          partprobe /dev/vda || true
+          udevadm settle || sleep 2
 
-          send "mkdir -p /var/home/smoke && echo 'persist-ok' > /var/home/smoke/check.txt\r"
-          expect -re "(#|\\$)"
+          mkfs.fat -F32 /dev/vda1
+          mkfs.ext4 -F -q -L root /dev/vda2
 
-          # 3. 写入 GHCR 凭据（兼容私有仓库）并执行 bootc switch
-          send "mkdir -p /run/containers/0 && skopeo login ghcr.io -u '$ghcr_user' -p '$ghcr_token' --authfile /run/containers/0/auth.json\r"
-          expect -re "(#|\\$)"
+          mount -t ext4 /dev/vda2 /mnt
+          mkdir -p /mnt/boot/efi /var/work
+          mount -t vfat /dev/vda1 /mnt/boot/efi
+          mount -t ext4 /dev/vda2 /var/work
+          mkdir -p /var/work/oci-tmp /var/work/rootfs-tmp
 
-          send "bootc switch '$ghcr_image'\r"
-          expect {
-            "Queued for next boot" { puts "SUCCESS: bootc switch staged cleanly" }
-            "error:" { puts "ERROR: bootc switch failed"; exit 1 }
-            timeout { puts "ERROR: bootc switch timed out"; exit 1 }
-          }
-          expect -re "(#|\\$)"
+          ostree admin init-fs --modern /mnt
+          ostree admin os-init nixos --sysroot=/mnt 2>/dev/null || true
 
-          # 4. 重启前检查 BLS 引导项是否保留了 init= 参数，并同步新版内核与 BLS 条目到 ESP
-          send "grep -rn 'init=/usr/nixos-toplevel/init' /boot/loader/entries/ || (echo 'MISSING_INIT_KARG' && exit 1)\r"
-          expect {
-            "MISSING_INIT_KARG" { puts "ERROR: kargs.d failed to inject init= parameter!"; exit 1 }
-            -re "(#|\\$)" {}
-          }
+          skopeo copy "$OCI_IMAGE" oci:/var/work/oci-tmp
 
-          send "cp -rf /boot/loader/entries/* /boot/efi/loader/entries/ && cp -rf /boot/ostree/* /boot/efi/ostree/ && sync\r"
-          expect -re "(#|\\$)"
+          MANIFEST_DIGEST=$(jq -r '.manifests[0].digest | sub("sha256:"; "")' /var/work/oci-tmp/index.json)
+          for layer in $(jq -r '.layers[].digest | sub("sha256:"; "")' "/var/work/oci-tmp/blobs/sha256/${MANIFEST_DIGEST}"); do
+            tar -xf "/var/work/oci-tmp/blobs/sha256/${layer}" -C /var/work/rootfs-tmp
+            rm -f "/var/work/oci-tmp/blobs/sha256/${layer}"
+          done
+          rm -rf /var/work/oci-tmp
 
-          # 5. 二次重启验证 switched 部署能否正常启动
-          send "reboot\r"
+          ostree commit --repo=/mnt/ostree/repo --branch=nixos --subject="CI E2E Smoke Test" /var/work/rootfs-tmp
+          rm -rf /var/work/rootfs-tmp
+          umount /var/work
 
-          expect {
-            "login:" { send "root\r" }
-            timeout { puts "ERROR: Boot 2 (post-switch) timed out - BLACK SCREEN DETECTED"; exit 1 }
-          }
-          expect {
-            "Password:" { send "root\r"; exp_continue }
-            -re "(#|\\$)" {}
-          }
+          ROOT_UUID=$(blkid -s UUID -o value /dev/vda2)
+          BOOT_UUID=$(blkid -s UUID -o value /dev/vda1)
 
-          # 6. 最终全链路断言：bootc status 绑定 GHCR + /var 跨版本持久化 + 无失败服务
-          send "bootc status | grep -q 'ghcr.io' && echo 'BOOTC_IMAGE_OK' || echo 'BOOTC_IMAGE_FAIL'\r"
-          expect {
-            "BOOTC_IMAGE_OK" {}
-            "BOOTC_IMAGE_FAIL" { puts "ERROR: bootc status did not report GHCR image"; exit 1 }
-          }
-          expect -re "(#|\\$)"
+          ostree admin deploy \
+            --sysroot=/mnt \
+            --os=nixos \
+            --karg="root=UUID=${ROOT_UUID}" \
+            --karg="rw" \
+            --karg="init=/usr/nixos-toplevel/init" \
+            --karg="console=tty0" \
+            --karg="console=ttyS0,115200" \
+            --karg="systemd.gpt_auto=0" \
+            nixos
 
-          send "cat /var/home/smoke/check.txt\r"
-          expect {
-            "persist-ok" { puts "SUCCESS: /var persistence survived bootc switch!" }
-            timeout { puts "ERROR: /var persistence lost across deployment"; exit 1 }
-          }
-          expect -re "(#|\\$)"
+          mount -o remount,rw /mnt
+          DEPLOY_DIR=$(ls -d /mnt/ostree/deploy/nixos/deploy/*.0 | head -n 1)
+          STATEROOT_VAR="/mnt/ostree/deploy/nixos/var"
+          mkdir -p "${STATEROOT_VAR}/home/nack" "${STATEROOT_VAR}/roothome" "${STATEROOT_VAR}/opt" "${STATEROOT_VAR}/srv" "${STATEROOT_VAR}/mnt/hgfs" "${STATEROOT_VAR}/usrlocal"
+          chown 1000:100 "${STATEROOT_VAR}/home/nack"
+          chmod 0700 "${STATEROOT_VAR}/home/nack" "${STATEROOT_VAR}/roothome"
 
-          send "systemctl --failed\r"
-          expect -re "(#|\\$)"
+          chattr -R -i "${DEPLOY_DIR}" 2>/dev/null || true
 
-          send "poweroff\r"
-          expect eof
-          EOF
+          rm -f "${DEPLOY_DIR}/etc/fstab"
+          cat << FSTAB_EOF > "${DEPLOY_DIR}/etc/fstab"
+          UUID=${ROOT_UUID} / ext4 defaults 0 1
+          UUID=${ROOT_UUID} /sysroot ext4 defaults 0 0
+          /sysroot/boot /boot none bind,x-systemd.requires=/sysroot 0 0
+          UUID=${BOOT_UUID} /boot/efi vfat umask=0077,x-systemd.requires=/boot 0 2
+          FSTAB_EOF
+          chmod 0644 "${DEPLOY_DIR}/etc/fstab"
 
-      - name: Upload Serial Console Log on Failure
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: bootc-smoke-test-serial-log
-          path: /tmp/serial-console.log
+          chown 0:0 "${DEPLOY_DIR}/etc/passwd" "${DEPLOY_DIR}/etc/group" "${DEPLOY_DIR}/etc/shadow"
+          chmod 0644 "${DEPLOY_DIR}/etc/passwd" "${DEPLOY_DIR}/etc/group"
+          chmod 0640 "${DEPLOY_DIR}/etc/shadow"
+
+          chattr +i "${DEPLOY_DIR}" 2>/dev/null || true
+
+          mkdir -p /mnt/boot/efi/loader/entries
+          cp -r /mnt/boot/ostree /mnt/boot/efi/
+          cp -r /mnt/boot/loader/entries/* /mnt/boot/efi/loader/entries/
+          bootctl --esp-path=/mnt/boot/efi install
+
+          sync
+          umount -R /mnt
+          printf "\n%s_%s\n" "DEPLOY_SUCCESS" "REBOOTING"
+          poweroff
+          """
+          b64_script = base64.b64encode(deploy_script.encode("utf-8")).decode("ascii")
+
+          def run_qemu(phase, mode):
+              cmd = [
+                  "qemu-system-x86_64",
+                  "-m", "4096",
+                  "-smp", "4",
+                  *KVM_ARGS,
+                  "-nographic",
+                  "-serial", "mon:stdio",
+                  "-drive", "if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd",
+                  "-drive", "if=pflash,format=raw,file=./OVMF_VARS.fd",
+                  "-drive", "file=./target-disk.qcow2,format=qcow2,if=virtio",
+                  "-nic", "user,model=virtio-net-pci",
+                  "-no-reboot"
+              ]
+              if mode == "cdrom":
+                  cmd.extend(["-cdrom", os.environ["IMAGE_NAME"] + ".iso", "-boot", "d"])
+              else:
+                  cmd.extend(["-boot", "c"])
+
+              print(f"\n==================== [{phase}] 启动 QEMU ====================")
+              proc = subprocess.Popen(
+                  cmd,
+                  stdin=subprocess.PIPE,
+                  stdout=subprocess.PIPE,
+                  stderr=subprocess.STDOUT,
+                  bufsize=0
+              )
+
+              fd = proc.stdout.fileno()
+              os.set_blocking(fd, False)
+
+              start_time = time.time()
+              timeout = 900 if mode == "switch" else 720
+              action_timeout = 600 if mode == "switch" else 90
+              sent_boot_keys = False
+              sent_deploy = False
+              verify_state = "wait_login"
+              verify_triggered_at = None
+              buffer = ""
+
+              fatal_markers = [
+                  "Kernel panic",
+                  "You are in emergency mode",
+                  "Failed to mount",
+                  "Failed to start Bind mount",
+                  "Failed to start Find NixOS closure",
+                  "DEPLOY_FAILED",
+                  "SWITCH_FAILED",
+                  "POST_SWITCH_FAILED"
+              ]
+
+              while True:
+                  if time.time() - start_time > timeout:
+                      print(f"\n[ERROR] [{phase}] 达到 {timeout} 秒严格超时！", file=sys.stderr)
+                      proc.kill()
+                      sys.exit(1)
+
+                  if mode != "cdrom" and verify_triggered_at and (time.time() - verify_triggered_at > action_timeout):
+                      print(f"\n[ERROR] [{phase}] 登录后操作超时未完成！", file=sys.stderr)
+                      proc.kill()
+                      sys.exit(1)
+
+                  rlist, _, _ = select.select([fd], [], [], 1.0)
+                  if rlist:
+                      try:
+                          chunk = os.read(fd, 4096)
+                      except BlockingIOError:
+                          chunk = b""
+                      if not chunk:
+                          if proc.poll() is not None:
+                              break
+                          continue
+
+                      text = chunk.decode("utf-8", errors="replace")
+                      sys.stdout.write(text)
+                      sys.stdout.flush()
+                      buffer += text
+
+                      if not sent_boot_keys and "Press 't' to use the text boot menu" in buffer:
+                          print("\n>>> [AUTO-INPUT] 检测到引导菜单，自动发送按键立即引导...")
+                          time.sleep(1)
+                          proc.stdin.write(b"t\r")
+                          proc.stdin.flush()
+                          time.sleep(1)
+                          proc.stdin.write(b"\r")
+                          proc.stdin.flush()
+                          sent_boot_keys = True
+
+                      for err in fatal_markers:
+                          if err in buffer:
+                              print(f"\n[ERROR] [{phase}] 检测到致命错误: {err}", file=sys.stderr)
+                              proc.kill()
+                              sys.exit(1)
+
+                      if mode == "cdrom":
+                          if not sent_deploy and "automatic login" in buffer and ("nixos@vmNixX11" in buffer[-128:] or "$ " in buffer[-64:]):
+                              print("\n>>> [AUTO-DEPLOY] LiveCD 自动登录成功，注入 Base64 部署脚本并开始落盘安装...")
+                              time.sleep(1)
+                              inject = f"echo '{b64_script}' | base64 -d > /tmp/deploy.sh && chmod +x /tmp/deploy.sh && sudo OCI_IMAGE='{OCI_IMAGE}' bash /tmp/deploy.sh\n"
+                              proc.stdin.write(inject.encode("utf-8"))
+                              proc.stdin.flush()
+                              sent_deploy = True
+
+                          if "DEPLOY_SUCCESS_REBOOTING" in buffer:
+                              proc.wait(timeout=30)
+                              print("\n[SUCCESS] 阶段 1 完成：LiveCD 成功将 bootc 镜像部署至虚拟磁盘并安全关机！")
+                              return
+                      else:
+                          if verify_state == "wait_login" and "login:" in buffer[-128:]:
+                              print(f"\n>>> [{phase}] 检测到 login: 提示符，发送用户名 root...")
+                              verify_triggered_at = time.time()
+                              time.sleep(0.5)
+                              proc.stdin.write(b"root\n")
+                              proc.stdin.flush()
+                              verify_state = "wait_password"
+
+                          elif verify_state == "wait_password" and "Password:" in buffer[-64:]:
+                              print(f"\n>>> [{phase}] 检测到 Password: 提示符，发送密码 root...")
+                              time.sleep(0.5)
+                              proc.stdin.write(b"root\n")
+                              proc.stdin.flush()
+                              verify_state = "wait_shell"
+
+                          elif verify_state == "wait_shell" and ("#" in buffer[-32:] or "$" in buffer[-32:]):
+                              time.sleep(0.5)
+                              if mode == "switch":
+                                  print("\n>>> [PHASE 2] 进入 root shell，写入持久化测试文件并执行 bootc switch...")
+                                  switch_cmd = (
+                                      "set -e; "
+                                      "trap 'printf \"\\n%s_%s\\n\" \"SWITCH\" \"FAILED\"' ERR; "
+                                      "mkdir -p /var/home/nack && echo 'persist-ok-2026' > /var/home/nack/smoke-switch.txt; "
+                                      "mkdir -p /run/containers/0; "
+                                      f"skopeo login ghcr.io -u '{GHCR_USER}' -p '{GHCR_TOKEN}' --authfile /run/containers/0/auth.json; "
+                                      f"bootc switch '{BOOTC_TARGET}'; "
+                                      "bootc status; "
+                                      "grep -rn 'init=/usr/nixos-toplevel/init' /boot/loader/entries/; "
+                                      "cp -rf /boot/ostree/* /boot/efi/ostree/; "
+                                      "cp -rf /boot/loader/entries/* /boot/efi/loader/entries/; "
+                                      "sync; "
+                                      "printf '\\n%s_%s\\n' 'SWITCH_STAGED' 'OK'; "
+                                      "poweroff\n"
+                                  )
+                                  proc.stdin.write(switch_cmd.encode("utf-8"))
+                                  proc.stdin.flush()
+                                  verify_state = "done"
+
+                              elif mode == "verify_switched":
+                                  print("\n>>> [PHASE 3] 成功冷启动进入 switched 镜像，执行全链路最终断言...")
+                                  verify_cmd = (
+                                      "SYSTEMD_PAGER=cat systemctl --failed --no-legend --no-pager || true; "
+                                      "set -e; "
+                                      "trap 'printf \"\\n%s_%s\\n\" \"POST_SWITCH\" \"FAILED\"' ERR; "
+                                      "bootc status; "
+                                      f"bootc status | grep -q '{BOOTC_TARGET}'; "
+                                      "test \"$(cat /var/home/nack/smoke-switch.txt)\" = \"persist-ok-2026\"; "
+                                      "test \"$(readlink /home)\" = \"var/home\"; "
+                                      "test \"$(readlink /ostree)\" = \"sysroot/ostree\"; "
+                                      "which skopeo; "
+                                      "systemctl is-active sshd; "
+                                      "test \"$(systemctl --failed --no-legend | wc -l)\" -eq 0; "
+                                      "printf '\\n%s_%s\\n' 'BOOTC_SWITCH_E2E' 'PASSED'\n"
+                                  )
+                                  proc.stdin.write(verify_cmd.encode("utf-8"))
+                                  proc.stdin.flush()
+                                  verify_state = "done"
+
+                          if mode == "switch" and "SWITCH_STAGED_OK" in buffer:
+                              proc.wait(timeout=30)
+                              print("\n[SUCCESS] 阶段 2 完成：bootc switch 成功切换至 GHCR 镜像并校验了内核参数！")
+                              return
+
+                          if mode == "verify_switched" and "BOOTC_SWITCH_E2E_PASSED" in buffer:
+                              print("\n[SUCCESS] 阶段 3 完成：switched 系统冷启动、GHCR 跟踪、/var 持久化与服务状态全部通过！")
+                              proc.terminate()
+                              return
+
+                      if len(buffer) > 32768:
+                          buffer = buffer[-16384:]
+                  else:
+                      if proc.poll() is not None:
+                          break
+
+              print(f"\n[ERROR] [{phase}] QEMU 提前退出且未达到预期里程碑！", file=sys.stderr)
+              sys.exit(1)
+
+          run_qemu("Phase 1: LiveCD Deploy to Disk", mode="cdrom")
+          run_qemu("Phase 2: Cold Boot & Execute bootc switch", mode="switch")
+          run_qemu("Phase 3: Post-Switch Cold Boot Verification", mode="verify_switched")
+          PY_EOF
