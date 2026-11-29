@@ -171,7 +171,7 @@ jobs:
 
           def sync_esp_from_disk():
               print("\n>>> [HOST-SYNC] 解析软链接锁定容器部署 BLS 条目，并同步至 ESP...")
-              cmd = """
+              cmd = r"""
               set -euo pipefail
               sudo modprobe nbd max_part=8
               sudo qemu-nbd --connect=/dev/nbd0 ./target-disk.qcow2
@@ -192,7 +192,7 @@ jobs:
 
               TARGET_CONF=""
               for conf in /mnt/esp-sync/root/boot/loader/entries/*.conf; do
-                OSTREE_BOOT_PATH=$(sudo grep -m1 '^options ' "$conf" | sed -n 's/.*ostree=\([^ ]*\).*/\1/p')
+                OSTREE_BOOT_PATH=$(sudo grep -m1 '^options ' "$conf" | grep -oE 'ostree=[^ ]+' | cut -d= -f2)
                 REAL_TARGET=$(sudo readlink -f "/mnt/esp-sync/root${OSTREE_BOOT_PATH}" || true)
                 echo ">>> 检查 $conf -> $OSTREE_BOOT_PATH -> $REAL_TARGET"
                 if [[ "$REAL_TARGET" == *"$DEPLOY_BASENAME"* ]]; then
