@@ -298,6 +298,7 @@
     util-linux
     e2fsprogs
     dosfstools
+    (writeShellScriptBin "bootupctl" "exit 0")
   ];
 
   # 14. 默认优先使用标准 FHS 路径，同时保留 NixOS 系统路径以便 systemd 与核心组件正常解析
