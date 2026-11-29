@@ -105,6 +105,7 @@ jobs:
 
           ostree admin init-fs --modern /mnt
           ostree admin os-init nixos --sysroot=/mnt 2>/dev/null || true
+          ostree config --repo=/mnt/ostree/repo set sysroot.bootloader none
 
           skopeo copy "$OCI_IMAGE" oci:/var/work/oci-tmp
 
@@ -344,7 +345,7 @@ jobs:
                                   print("\n>>> [PHASE 2] 进入 root shell，写入持久化测试文件并执行 bootc switch...")
                                   switch_cmd = (
                                       "set -e; "
-                                      "trap 'systemctl status ostree-finalize-staged.service --no-pager -l || true; journalctl -u ostree-finalize-staged.service --no-pager -l || true; printf \"\\n%s_%s\\n\" \"SWITCH\" \"FAILED\"' ERR; "
+                                      "trap 'SYSTEMD_PAGER=cat systemctl status ostree-finalize-staged.service --no-pager -l || true; printf \"\\n%s_%s\\n\" \"SWITCH\" \"FAILED\"' ERR; "
                                       "mkdir -p /var/home/nack && echo 'persist-ok-2026' > /var/home/nack/smoke-switch.txt; "
                                       "mkdir -p /run/containers/0; "
                                       f"skopeo login ghcr.io -u '{GHCR_USER}' -p '{GHCR_TOKEN}' --authfile /run/containers/0/auth.json; "
@@ -352,6 +353,7 @@ jobs:
                                       "bootc status; "
                                       "mount -o remount,rw /sysroot; "
                                       "mount -o remount,rw /boot; "
+                                      "ostree config --repo=/sysroot/ostree/repo set sysroot.bootloader none; "
                                       "ostree admin finalize-staged; "
                                       "sync; "
                                       "printf '\\n%s_%s\\n' 'SWITCH_STAGED' 'OK'; "
