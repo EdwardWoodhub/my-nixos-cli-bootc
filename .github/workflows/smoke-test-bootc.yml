@@ -170,7 +170,7 @@ jobs:
           b64_script = base64.b64encode(deploy_script.encode("utf-8")).decode("ascii")
 
           def sync_esp_from_disk():
-              print("\n>>> [HOST-SYNC] 挂载虚拟磁盘，将关机后 finalize-staged 生成的最新 BLS 条目同步至 ESP...")
+              print("\n>>> [HOST-SYNC] 检查关机后落盘的 OSTree 部署与 BLS 条目，并同步容器部署至 ESP...")
               cmd = """
               set -euo pipefail
               sudo modprobe nbd max_part=8
@@ -181,10 +181,34 @@ jobs:
               sudo mkdir -p /mnt/esp-sync/root /mnt/esp-sync/esp
               sudo mount /dev/nbd0p2 /mnt/esp-sync/root
               sudo mount /dev/nbd0p1 /mnt/esp-sync/esp
-              sudo grep -rn 'init=/usr/nixos-toplevel/init' /mnt/esp-sync/root/boot/loader/entries/
+
+              echo "=== 1. 检查所有 deployment 的 .origin 文件 ==="
+              sudo head -n 20 /mnt/esp-sync/root/ostree/deploy/nixos/deploy/*.origin
+
+              echo "=== 2. 检查所有 BLS entries 内容 ==="
+              sudo head -n 20 /mnt/esp-sync/root/boot/loader/entries/*.conf
+
+              # 找出 .origin 中包含 container-image-reference 的部署目录名（例如 <commit>.0）
+              CONTAINER_ORIGIN=$(sudo grep -l 'container-image-reference=' /mnt/esp-sync/root/ostree/deploy/nixos/deploy/*.origin | head -n 1)
+              if [ -z "$CONTAINER_ORIGIN" ]; then
+                echo "[ERROR] 未找到包含 container-image-reference 的部署！finalize-staged 未生效！"
+                exit 1
+              fi
+              DEPLOY_BASENAME=$(basename "$CONTAINER_ORIGIN" .origin)
+              echo ">>> 锁定容器部署目录: $DEPLOY_BASENAME"
+
+              # 找出引用该部署目录的 BLS 配置文件
+              TARGET_CONF=$(sudo grep -l "$DEPLOY_BASENAME" /mnt/esp-sync/root/boot/loader/entries/*.conf | head -n 1)
+              if [ -z "$TARGET_CONF" ]; then
+                echo "[ERROR] 未在 /boot/loader/entries/ 中找到指向 $DEPLOY_BASENAME 的引导文件！"
+                exit 1
+              fi
+              echo ">>> 锁定目标 BLS 引导文件: $TARGET_CONF"
+              sudo grep -q 'init=/usr/nixos-toplevel/init' "$TARGET_CONF"
+
               sudo rm -rf /mnt/esp-sync/esp/ostree/* /mnt/esp-sync/esp/loader/entries/ostree-*.conf
               sudo cp -rf /mnt/esp-sync/root/boot/ostree/* /mnt/esp-sync/esp/ostree/
-              sudo cp -rf /mnt/esp-sync/root/boot/loader/entries/* /mnt/esp-sync/esp/loader/entries/
+              sudo cp -f "$TARGET_CONF" /mnt/esp-sync/esp/loader/entries/ostree-1.conf
               sudo sync
               """
               subprocess.run(["bash", "-c", cmd], check=True)
