@@ -32,4 +32,13 @@
     parted
     gptfdisk
   ];
+
+  environment.etc."ostree/prepare-root.conf".text = ''
+  [composefs]
+  enabled = no
+
+  [root]
+  transient = true
+'';
+
 }
