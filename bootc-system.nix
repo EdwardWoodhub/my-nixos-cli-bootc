@@ -193,6 +193,14 @@
     ]
   '';
 
+  environment.etc."../usr/lib/ostree/prepare-root.conf".text = ''
+  [composefs]
+  enabled = no
+
+  [root]
+  transient = true
+'';
+
   environment.etc."containers/policy.json".text = ''
     {
       "default": [
