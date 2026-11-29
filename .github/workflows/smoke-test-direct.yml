@@ -65,7 +65,7 @@ jobs:
           echo ">>> 校验 ISO 卷标与 UEFI 引导结构..."
           xorriso -indev ${{ env.IMAGE_NAME }}.iso -toc 2>&1 | grep -q "NIXOS_BOOTC"
 
-      - name: Single-Pull E2E Test (LiveCD Single Pull -> Cold Boot -> bootc upgrade)
+      - name: Native Single-Pull E2E Test (bootc install to-filesystem -> Cold Boot -> bootc upgrade)
         env:
           GHCR_USER: ${{ github.actor }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -85,9 +85,7 @@ jobs:
           GHCR_USER = os.environ["GHCR_USER"]
           GHCR_TOKEN = os.environ["GHCR_TOKEN"]
 
-          # 阶段 1：仅执行 1 次网络拉取
-          # 若 LiveCD 内置 bootc，直接使用 bootc install to-filesystem 一步到位完成部署并绑定远程跟踪；
-          # 否则回退为单次 skopeo 拉取至 /var/tmp/oci-cache 完成部署，供首次开机零流量绑定。
+          # Phase 1：直接使用 LiveCD 内置的 bootc install to-filesystem 单次拉取完成落盘与远程源绑定
           deploy_script = r"""#!/usr/bin/env bash
           set -euxo pipefail
           trap 'printf "\n%s_%s\n" "DEPLOY" "FAILED"' ERR
@@ -113,50 +111,19 @@ jobs:
           mkdir -p /run/containers/0
           skopeo login ghcr.io -u "$GHCR_USER" -p "$GHCR_TOKEN" --authfile /run/containers/0/auth.json
 
-          if command -v bootc >/dev/null 2>&1; then
-            echo ">>> [SINGLE-PULL] LiveCD 检测到内置 bootc，执行 bootc install to-filesystem 单次拉取直装..."
-            bootc install to-filesystem \
-              --source-imgref "$OCI_IMAGE" \
-              --stateroot nixos \
-              --generic-image \
-              --karg="root=UUID=${ROOT_UUID}" \
-              --karg="rw" \
-              --karg="init=/usr/nixos-toplevel/init" \
-              --karg="console=tty0" \
-              --karg="console=ttyS0,115200" \
-              --karg="systemd.gpt_auto=0" \
-              /mnt
-            ostree config --repo=/mnt/ostree/repo set sysroot.bootloader none
-          else
-            echo ">>> [SINGLE-PULL] LiveCD 未预装 bootc，使用单次 skopeo 拉取 + 持久化 OCI 缓存部署..."
-            mkdir -p /var/work/rootfs-tmp
-            ostree admin init-fs --modern /mnt
-            ostree admin os-init nixos --sysroot=/mnt 2>/dev/null || true
-            ostree config --repo=/mnt/ostree/repo set sysroot.bootloader none
+          bootc install to-filesystem \
+            --source-imgref "$OCI_IMAGE" \
+            --stateroot nixos \
+            --generic-image \
+            --karg="root=UUID=${ROOT_UUID}" \
+            --karg="rw" \
+            --karg="init=/usr/nixos-toplevel/init" \
+            --karg="console=tty0" \
+            --karg="console=ttyS0,115200" \
+            --karg="systemd.gpt_auto=0" \
+            /mnt
 
-            OCI_CACHE="/mnt/ostree/deploy/nixos/var/tmp/oci-cache"
-            mkdir -p "$OCI_CACHE"
-            skopeo copy "$OCI_IMAGE" "oci:${OCI_CACHE}"
-
-            MANIFEST_DIGEST=$(jq -r '.manifests[0].digest | sub("sha256:"; "")' "${OCI_CACHE}/index.json")
-            for layer in $(jq -r '.layers[].digest | sub("sha256:"; "")' "${OCI_CACHE}/blobs/sha256/${MANIFEST_DIGEST}"); do
-              tar -xf "${OCI_CACHE}/blobs/sha256/${layer}" -C /var/work/rootfs-tmp
-            done
-
-            ostree commit --repo=/mnt/ostree/repo --branch=nixos --subject="Single-Pull Direct Deploy" /var/work/rootfs-tmp
-            rm -rf /var/work/rootfs-tmp
-
-            ostree admin deploy \
-              --sysroot=/mnt \
-              --os=nixos \
-              --karg="root=UUID=${ROOT_UUID}" \
-              --karg="rw" \
-              --karg="init=/usr/nixos-toplevel/init" \
-              --karg="console=tty0" \
-              --karg="console=ttyS0,115200" \
-              --karg="systemd.gpt_auto=0" \
-              nixos
-          fi
+          ostree config --repo=/mnt/ostree/repo set sysroot.bootloader none
 
           mount -o remount,rw /mnt
           DEPLOY_DIR=$(ls -d /mnt/ostree/deploy/nixos/deploy/*.0 | head -n 1)
@@ -193,52 +160,6 @@ jobs:
           poweroff
           """
           b64_script = base64.b64encode(deploy_script.encode("utf-8")).decode("ascii")
-
-          def sync_esp_from_disk():
-              print("\n>>> [HOST-SYNC] 解析软链接锁定容器部署 BLS 条目，并同步至 ESP...")
-              cmd = r"""
-              set -euo pipefail
-              sudo modprobe nbd max_part=8
-              sudo qemu-nbd --connect=/dev/nbd0 ./target-disk.qcow2
-              trap 'sudo umount -R /mnt/esp-sync || true; sudo qemu-nbd --disconnect /dev/nbd0 || true' EXIT
-              sudo partprobe /dev/nbd0
-              sleep 2
-              sudo mkdir -p /mnt/esp-sync/root /mnt/esp-sync/esp
-              sudo mount /dev/nbd0p2 /mnt/esp-sync/root
-              sudo mount /dev/nbd0p1 /mnt/esp-sync/esp
-
-              CONTAINER_ORIGIN=$(sudo grep -l 'container-image-reference=' /mnt/esp-sync/root/ostree/deploy/nixos/deploy/*.origin | head -n 1)
-              if [ -z "$CONTAINER_ORIGIN" ]; then
-                echo "[ERROR] 未找到包含 container-image-reference 的部署！"
-                exit 1
-              fi
-              DEPLOY_BASENAME=$(basename "$CONTAINER_ORIGIN" .origin)
-              echo ">>> 锁定容器部署目录: $DEPLOY_BASENAME"
-
-              TARGET_CONF=""
-              for conf in /mnt/esp-sync/root/boot/loader/entries/*.conf; do
-                OSTREE_BOOT_PATH=$(sudo grep -m1 '^options ' "$conf" | grep -oE 'ostree=[^ ]+' | cut -d= -f2)
-                REAL_TARGET=$(sudo readlink -f "/mnt/esp-sync/root${OSTREE_BOOT_PATH}" || true)
-                echo ">>> 检查 $conf -> $OSTREE_BOOT_PATH -> $REAL_TARGET"
-                if [[ "$REAL_TARGET" == *"$DEPLOY_BASENAME"* ]]; then
-                  TARGET_CONF="$conf"
-                  break
-                fi
-              done
-
-              if [ -z "$TARGET_CONF" ]; then
-                echo "[ERROR] 未找到指向 $DEPLOY_BASENAME 的 BLS 引导文件！"
-                exit 1
-              fi
-              echo ">>> 锁定目标 BLS 引导文件: $TARGET_CONF"
-              sudo grep -q 'init=/usr/nixos-toplevel/init' "$TARGET_CONF"
-
-              sudo rm -rf /mnt/esp-sync/esp/ostree/* /mnt/esp-sync/esp/loader/entries/ostree-*.conf
-              sudo cp -rf /mnt/esp-sync/root/boot/ostree/* /mnt/esp-sync/esp/ostree/
-              sudo cp -f "$TARGET_CONF" /mnt/esp-sync/esp/loader/entries/ostree-1.conf
-              sudo sync
-              """
-              subprocess.run(["bash", "-c", cmd], check=True)
 
           def run_qemu(phase, mode):
               cmd = [
@@ -335,7 +256,7 @@ jobs:
 
                       if mode == "cdrom":
                           if not sent_deploy and "automatic login" in buffer and ("nixos@vmNixX11" in buffer[-128:] or "$ " in buffer[-64:]):
-                              print("\n>>> [AUTO-DEPLOY] LiveCD 自动登录成功，注入单次拉取部署脚本...")
+                              print("\n>>> [AUTO-DEPLOY] LiveCD 自动登录成功，注入 bootc install to-filesystem 部署脚本...")
                               time.sleep(1)
                               inject = (
                                   f"echo '{b64_script}' | base64 -d > /tmp/deploy.sh && chmod +x /tmp/deploy.sh && "
@@ -347,7 +268,7 @@ jobs:
 
                           if "DEPLOY_SUCCESS_REBOOTING" in buffer:
                               proc.wait(timeout=30)
-                              print("\n[SUCCESS] 阶段 1 完成：LiveCD 单次拉取镜像并完成磁盘落盘！")
+                              print("\n[SUCCESS] Phase 1 完成：bootc install to-filesystem 单次拉取部署成功并关机！")
                               return
                       else:
                           if verify_state == "wait_login" and "login:" in buffer[-128:]:
@@ -367,49 +288,31 @@ jobs:
 
                           elif verify_state == "wait_shell" and ("#" in buffer[-32:] or "$" in buffer[-32:]):
                               time.sleep(0.5)
-                              print("\n>>> [PHASE 2] 进入冷启动系统，检查单次拉取绑定状态与 bootc upgrade...")
+                              print("\n>>> [PHASE 2] 成功冷启动进入原生直装系统，验收 bootc status、持久化与 bootc upgrade...")
                               verify_cmd = (
                                   "SYSTEMD_PAGER=cat systemctl --failed --no-legend --no-pager || true; "
                                   "set -e; "
                                   "trap 'printf \"\\n%s_%s\\n\" \"DIRECT_VERIFY\" \"FAILED\"' ERR; "
-                                  "if [ -d /var/tmp/oci-cache ]; then "
-                                  "  echo '>>> 检测到回退模式缓存，执行零流量本地绑定并指向远程 GHCR...'; "
-                                  "  bootc switch --transport oci /var/tmp/oci-cache; "
-                                  "  mount -o remount,rw /sysroot; "
-                                  "  mount -o remount,rw /boot; "
-                                  "  ostree config --repo=/sysroot/ostree/repo set sysroot.bootloader none; "
-                                  "  ostree admin finalize-staged; "
-                                  f"  sed -i 's|^container-image-reference=.*|container-image-reference=ostree-unverified-registry:{BOOTC_TARGET}|' /sysroot/ostree/deploy/nixos/deploy/*.origin; "
-                                  "  rm -rf /var/tmp/oci-cache; "
-                                  "  sync; "
-                                  "  printf '\\n%s_%s\\n' 'NEED_REBOOT_AFTER_BIND' '1'; "
-                                  "  poweroff; "
-                                  "else "
-                                  "  bootc status; "
-                                  f"  bootc status | grep -q '{BOOTC_TARGET}'; "
-                                  "  mkdir -p /var/home/nack && echo 'direct-persist-ok' > /var/home/nack/smoke-direct.txt; "
-                                  "  test \"$(readlink /home)\" = \"var/home\"; "
-                                  "  test \"$(readlink /ostree)\" = \"sysroot/ostree\"; "
-                                  "  mkdir -p /run/containers/0; "
-                                  f"  skopeo login ghcr.io -u '{GHCR_USER}' -p '{GHCR_TOKEN}' --authfile /run/containers/0/auth.json; "
-                                  "  bootc upgrade; "
-                                  "  systemctl is-active sshd; "
-                                  "  test \"$(systemctl --failed --no-legend | wc -l)\" -eq 0; "
-                                  "  printf '\\n%s_%s\\n' 'DIRECT_SINGLE_PULL_E2E' 'PASSED'; "
-                                  "fi\n"
+                                  "bootc status; "
+                                  f"bootc status | grep -q '{BOOTC_TARGET}'; "
+                                  "mkdir -p /var/home/nack && echo 'direct-persist-ok' > /var/home/nack/smoke-direct.txt; "
+                                  "test \"$(readlink /home)\" = \"var/home\"; "
+                                  "test \"$(readlink /ostree)\" = \"sysroot/ostree\"; "
+                                  "mkdir -p /run/containers/0; "
+                                  f"skopeo login ghcr.io -u '{GHCR_USER}' -p '{GHCR_TOKEN}' --authfile /run/containers/0/auth.json; "
+                                  "bootc upgrade; "
+                                  "systemctl is-active sshd; "
+                                  "test \"$(systemctl --failed --no-legend | wc -l)\" -eq 0; "
+                                  "printf '\\n%s_%s\\n' 'DIRECT_SINGLE_PULL_E2E' 'PASSED'\n"
                               )
                               proc.stdin.write(verify_cmd.encode("utf-8"))
                               proc.stdin.flush()
                               verify_state = "done"
 
-                          if "NEED_REBOOT_AFTER_BIND_1" in buffer:
-                              proc.wait(timeout=60)
-                              return "need_reboot"
-
                           if "DIRECT_SINGLE_PULL_E2E_PASSED" in buffer:
-                              print("\n[SUCCESS] 单次拉取部署、GHCR 跟踪、bootc upgrade 与系统服务验证全部通过！")
+                              print("\n[SUCCESS] Phase 2 完成：原生直装冷启动、GHCR 跟踪、bootc upgrade 与系统服务验证全部通过！")
                               proc.terminate()
-                              return "passed"
+                              return
 
                       if len(buffer) > 32768:
                           buffer = buffer[-16384:]
@@ -420,9 +323,6 @@ jobs:
               print(f"\n[ERROR] [{phase}] QEMU 提前退出且未达到预期里程碑！", file=sys.stderr)
               sys.exit(1)
 
-          run_qemu("Phase 1: Single-Pull Deploy to Disk", mode="cdrom")
-          res = run_qemu("Phase 2: Cold Boot & Verify Single-Pull / bootc upgrade", mode="verify")
-          if res == "need_reboot":
-              sync_esp_from_disk()
-              run_qemu("Phase 3: Cold Boot After Zero-Traffic Bind & Verify bootc upgrade", mode="verify")
+          run_qemu("Phase 1: Native Single-Pull bootc install", mode="cdrom")
+          run_qemu("Phase 2: Cold Boot & Verify bootc upgrade", mode="verify")
           PY_EOF
