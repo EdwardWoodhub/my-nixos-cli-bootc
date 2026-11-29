@@ -125,6 +125,7 @@ jobs:
             --source-imgref "$OCI_IMAGE" \
             --stateroot nixos \
             --generic-image \
+            --bootloader=none \
             --karg="root=UUID=${ROOT_UUID}" \
             --karg="rw" \
             --karg="init=/usr/nixos-toplevel/init" \
