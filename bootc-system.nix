@@ -182,7 +182,7 @@
   boot.initrd.kernelModules = [ "vmwgfx" ];
   services.xserver.videoDrivers = [ "vmware" "modesetting" ];
 
-  # 10. 固化 bootc 升级所需的内核参数、容器签名策略、跨版本 /var 绑定挂载与 staged 服务定义
+  # 10. 固化 bootc 升级所需的内核参数、容器签名策略、跨版本 /var 绑定挂载与 staged 自动同步 ESP
   environment.etc."../usr/lib/bootc/kargs.d/10-nixos.toml".text = ''
     kargs = [
       "rw",
@@ -231,6 +231,20 @@
         ""
         "${pkgs.ostree}/bin/ostree admin finalize-staged"
       ];
+      ExecStopPost = lib.mkForce "${pkgs.writeShellScript "sync-ostree-to-esp" ''
+        set -euo pipefail
+        ${pkgs.coreutils}/bin/mkdir -p /sysroot/boot/efi
+        if ! ${pkgs.util-linux}/bin/mountpoint -q /sysroot/boot/efi; then
+          ${pkgs.util-linux}/bin/mount -L EFI /sysroot/boot/efi 2>/dev/null || ${pkgs.util-linux}/bin/mount /dev/disk/by-partlabel/EFI /sysroot/boot/efi 2>/dev/null || true
+        fi
+        if ${pkgs.util-linux}/bin/mountpoint -q /sysroot/boot/efi && [ -d /sysroot/boot/loader/entries ]; then
+          ${pkgs.coreutils}/bin/mkdir -p /sysroot/boot/efi/ostree /sysroot/boot/efi/loader/entries
+          ${pkgs.coreutils}/bin/rm -rf /sysroot/boot/efi/ostree/* /sysroot/boot/efi/loader/entries/ostree-*.conf
+          ${pkgs.coreutils}/bin/cp -rf /sysroot/boot/ostree/* /sysroot/boot/efi/ostree/
+          ${pkgs.coreutils}/bin/cp -rf /sysroot/boot/loader/entries/* /sysroot/boot/efi/loader/entries/
+          ${pkgs.coreutils}/bin/sync
+        fi
+      ''}";
     };
   };
 
