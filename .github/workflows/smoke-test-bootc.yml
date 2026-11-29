@@ -7,7 +7,7 @@ on:
     types: [completed]
 
 env:
-  GHCR_IMAGE: ghcr.io/edwardwoodhub/my-nixos-cli-bootc:latest
+  GHCR_IMAGE: ghcr.io/edwardwoodhub/my-nixos-cli-bootc-vm:latest
   DISK_IMG: /tmp/nixos-bootc-test.qcow2
   SERIAL_LOG: /tmp/serial-console.log
 
