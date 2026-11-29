@@ -227,12 +227,14 @@
       ExecStartPre = lib.mkForce [
         "-${pkgs.util-linux}/bin/mount -o remount,rw /sysroot"
         "-${pkgs.util-linux}/bin/mount -o remount,rw /boot"
+        "-${pkgs.ostree}/bin/ostree config --repo=/sysroot/ostree/repo set sysroot.bootloader none"
       ];
       ExecStart = lib.mkForce "${pkgs.coreutils}/bin/true";
       ExecStop = lib.mkForce [
         ""
         "-${pkgs.util-linux}/bin/mount -o remount,rw /sysroot"
         "-${pkgs.util-linux}/bin/mount -o remount,rw /boot"
+        "-${pkgs.ostree}/bin/ostree config --repo=/sysroot/ostree/repo set sysroot.bootloader none"
         "${pkgs.ostree}/bin/ostree admin finalize-staged"
       ];
       ExecStopPost = lib.mkForce "${pkgs.writeShellScript "sync-ostree-to-esp" ''
