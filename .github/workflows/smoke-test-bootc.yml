@@ -170,7 +170,7 @@ jobs:
           b64_script = base64.b64encode(deploy_script.encode("utf-8")).decode("ascii")
 
           def sync_esp_from_disk():
-              print("\n>>> [HOST-SYNC] 检查关机后落盘的 OSTree 部署与 BLS 条目，并同步容器部署至 ESP...")
+              print("\n>>> [HOST-SYNC] 解析软链接锁定容器部署 BLS 条目，并同步至 ESP...")
               cmd = """
               set -euo pipefail
               sudo modprobe nbd max_part=8
@@ -182,25 +182,27 @@ jobs:
               sudo mount /dev/nbd0p2 /mnt/esp-sync/root
               sudo mount /dev/nbd0p1 /mnt/esp-sync/esp
 
-              echo "=== 1. 检查所有 deployment 的 .origin 文件 ==="
-              sudo head -n 20 /mnt/esp-sync/root/ostree/deploy/nixos/deploy/*.origin
-
-              echo "=== 2. 检查所有 BLS entries 内容 ==="
-              sudo head -n 20 /mnt/esp-sync/root/boot/loader/entries/*.conf
-
-              # 找出 .origin 中包含 container-image-reference 的部署目录名（例如 <commit>.0）
               CONTAINER_ORIGIN=$(sudo grep -l 'container-image-reference=' /mnt/esp-sync/root/ostree/deploy/nixos/deploy/*.origin | head -n 1)
               if [ -z "$CONTAINER_ORIGIN" ]; then
-                echo "[ERROR] 未找到包含 container-image-reference 的部署！finalize-staged 未生效！"
+                echo "[ERROR] 未找到包含 container-image-reference 的部署！"
                 exit 1
               fi
               DEPLOY_BASENAME=$(basename "$CONTAINER_ORIGIN" .origin)
               echo ">>> 锁定容器部署目录: $DEPLOY_BASENAME"
 
-              # 找出引用该部署目录的 BLS 配置文件
-              TARGET_CONF=$(sudo grep -l "$DEPLOY_BASENAME" /mnt/esp-sync/root/boot/loader/entries/*.conf | head -n 1)
+              TARGET_CONF=""
+              for conf in /mnt/esp-sync/root/boot/loader/entries/*.conf; do
+                OSTREE_BOOT_PATH=$(sudo grep -m1 '^options ' "$conf" | sed -n 's/.*ostree=\([^ ]*\).*/\1/p')
+                REAL_TARGET=$(sudo readlink -f "/mnt/esp-sync/root${OSTREE_BOOT_PATH}" || true)
+                echo ">>> 检查 $conf -> $OSTREE_BOOT_PATH -> $REAL_TARGET"
+                if [[ "$REAL_TARGET" == *"$DEPLOY_BASENAME"* ]]; then
+                  TARGET_CONF="$conf"
+                  break
+                fi
+              done
+
               if [ -z "$TARGET_CONF" ]; then
-                echo "[ERROR] 未在 /boot/loader/entries/ 中找到指向 $DEPLOY_BASENAME 的引导文件！"
+                echo "[ERROR] 未找到指向 $DEPLOY_BASENAME 的 BLS 引导文件！"
                 exit 1
               fi
               echo ">>> 锁定目标 BLS 引导文件: $TARGET_CONF"
