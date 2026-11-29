@@ -94,7 +94,7 @@ jobs:
           partprobe /dev/vda || true
           udevadm settle || sleep 2
 
-          mkfs.fat -F32 /dev/vda1
+          mkfs.fat -F32 -n EFI /dev/vda1
           mkfs.ext4 -F -q -L root /dev/vda2
 
           mount -t ext4 /dev/vda2 /mnt
@@ -168,6 +168,26 @@ jobs:
           poweroff
           """
           b64_script = base64.b64encode(deploy_script.encode("utf-8")).decode("ascii")
+
+          def sync_esp_from_disk():
+              print("\n>>> [HOST-SYNC] 挂载虚拟磁盘，将关机后 finalize-staged 生成的最新 BLS 条目同步至 ESP...")
+              cmd = """
+              set -euo pipefail
+              sudo modprobe nbd max_part=8
+              sudo qemu-nbd --connect=/dev/nbd0 ./target-disk.qcow2
+              trap 'sudo umount -R /mnt/esp-sync || true; sudo qemu-nbd --disconnect /dev/nbd0 || true' EXIT
+              sudo partprobe /dev/nbd0
+              sleep 2
+              sudo mkdir -p /mnt/esp-sync/root /mnt/esp-sync/esp
+              sudo mount /dev/nbd0p2 /mnt/esp-sync/root
+              sudo mount /dev/nbd0p1 /mnt/esp-sync/esp
+              sudo grep -rn 'init=/usr/nixos-toplevel/init' /mnt/esp-sync/root/boot/loader/entries/
+              sudo rm -rf /mnt/esp-sync/esp/ostree/* /mnt/esp-sync/esp/loader/entries/ostree-*.conf
+              sudo cp -rf /mnt/esp-sync/root/boot/ostree/* /mnt/esp-sync/esp/ostree/
+              sudo cp -rf /mnt/esp-sync/root/boot/loader/entries/* /mnt/esp-sync/esp/loader/entries/
+              sudo sync
+              """
+              subprocess.run(["bash", "-c", cmd], check=True)
 
           def run_qemu(phase, mode):
               cmd = [
@@ -298,18 +318,12 @@ jobs:
                                   print("\n>>> [PHASE 2] 进入 root shell，写入持久化测试文件并执行 bootc switch...")
                                   switch_cmd = (
                                       "set -e; "
-                                      "trap 'systemctl status ostree-finalize-staged.service --no-pager -l || true; journalctl -u ostree-finalize-staged.service --no-pager -l || true; findmnt /sysroot /boot || true; printf \"\\n%s_%s\\n\" \"SWITCH\" \"FAILED\"' ERR; "
+                                      "trap 'systemctl status ostree-finalize-staged.service --no-pager -l || true; journalctl -u ostree-finalize-staged.service --no-pager -l || true; printf \"\\n%s_%s\\n\" \"SWITCH\" \"FAILED\"' ERR; "
                                       "mkdir -p /var/home/nack && echo 'persist-ok-2026' > /var/home/nack/smoke-switch.txt; "
                                       "mkdir -p /run/containers/0; "
                                       f"skopeo login ghcr.io -u '{GHCR_USER}' -p '{GHCR_TOKEN}' --authfile /run/containers/0/auth.json; "
                                       f"bootc switch '{BOOTC_TARGET}'; "
                                       "bootc status; "
-                                      "grep -rn 'init=/usr/nixos-toplevel/init' /sysroot/boot/loader/entries/ostree-1.conf; "
-                                      "mountpoint -q /boot/efi || mount /dev/vda1 /boot/efi; "
-                                      "mkdir -p /boot/efi/ostree /boot/efi/loader/entries; "
-                                      "rm -rf /boot/efi/ostree/* /boot/efi/loader/entries/ostree-*.conf; "
-                                      "cp -rf /sysroot/boot/ostree/* /boot/efi/ostree/; "
-                                      "cp -f /sysroot/boot/loader/entries/ostree-1.conf /boot/efi/loader/entries/ostree-1.conf; "
                                       "sync; "
                                       "printf '\\n%s_%s\\n' 'SWITCH_STAGED' 'OK'; "
                                       "poweroff\n"
@@ -339,8 +353,8 @@ jobs:
                                   verify_state = "done"
 
                           if mode == "switch" and "SWITCH_STAGED_OK" in buffer:
-                              proc.wait(timeout=30)
-                              print("\n[SUCCESS] 阶段 2 完成：bootc switch 成功切换至 GHCR 镜像并校验了内核参数！")
+                              proc.wait(timeout=60)
+                              print("\n[SUCCESS] 阶段 2 完成：bootc switch 已暂存并在安全关机时触发 finalize-staged！")
                               return
 
                           if mode == "verify_switched" and "BOOTC_SWITCH_E2E_PASSED" in buffer:
@@ -359,5 +373,6 @@ jobs:
 
           run_qemu("Phase 1: LiveCD Deploy to Disk", mode="cdrom")
           run_qemu("Phase 2: Cold Boot & Execute bootc switch", mode="switch")
+          sync_esp_from_disk()
           run_qemu("Phase 3: Post-Switch Cold Boot Verification", mode="verify_switched")
           PY_EOF
