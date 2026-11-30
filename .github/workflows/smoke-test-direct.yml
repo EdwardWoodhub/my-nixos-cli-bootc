@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       base_tag:
-        description: "初始部署的旧镜像 Tag（如 v20261130-169；留空则自动从 GHCR 获取倒数第二个历史版本 Tag）"
+        description: "初始部署的旧镜像 Tag（如 v20261130-171；留空则自动从 GHCR 获取倒数第二个历史版本 Tag）"
         required: false
         default: ""
       release_tag:
@@ -398,7 +398,7 @@ jobs:
                                       "cp -rf /boot/ostree/* /boot/efi/ostree/; "
                                       "cp -f /boot/loader/entries/ostree-*.conf /boot/efi/loader/entries/; "
                                       "sed -i 's| /boot/ostree/| /ostree/|g' /boot/efi/loader/entries/ostree-*.conf; "
-                                      "LATEST_ENTRY=$(ls -1v /boot/efi/loader/entries/ostree-*.conf | tail -n 1 | xargs basename); "
+                                      "LATEST_ENTRY=$(ls -1v /boot/efi/loader/entries/ostree-*.conf | head -n 1 | xargs basename); "
                                       "printf 'default %s\\ntimeout 1\\nconsole-mode max\\n' \"$LATEST_ENTRY\" > /boot/efi/loader/loader.conf; "
                                       "sync; "
                                       "printf '\\n%s_%s\\n' 'UPGRADE_STAGED' 'OK'; "
