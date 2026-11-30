@@ -170,7 +170,7 @@ jobs:
           # 1. 先安装 systemd-boot 固件与基础目录结构
           bootctl --esp-path=/mnt/boot/efi install
 
-          # 2. 拷贝 OSTree 内核与 initrd 到 ESP
+          # 2. 拷贝 OSTree 内核与 BLS 条目到 ESP
           mkdir -p /mnt/boot/efi/loader/entries
           cp -rf /mnt/boot/ostree /mnt/boot/efi/
           cp -rf /mnt/boot/loader/entries/* /mnt/boot/efi/loader/entries/ 2>/dev/null || true
@@ -198,13 +198,16 @@ jobs:
           BLS_EOF
           fi
 
+          # 4. 将 BLS 条目中相对于根分区的 /boot/ostree/ 路径重写为 ESP 根目录相对路径 /ostree/
+          sed -i 's|^\(linux\|initrd\) /boot/ostree/|\1 /ostree/|g' /mnt/boot/efi/loader/entries/*.conf
+
           cat << 'LOADER_EOF' > /mnt/boot/efi/loader/loader.conf
           default ostree-1.conf
           timeout 1
           console-mode max
           LOADER_EOF
 
-          # 4. 校验 ESP 中的引导配置与内核文件确实存在
+          # 5. 校验 ESP 中的引导配置与内核文件确实存在
           ls -la /mnt/boot/efi/loader/entries/
           cat /mnt/boot/efi/loader/entries/*.conf
 
