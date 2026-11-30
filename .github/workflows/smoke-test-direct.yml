@@ -199,7 +199,7 @@ jobs:
           fi
 
           # 4. 将 BLS 条目中相对于根分区的 /boot/ostree/ 路径重写为 ESP 根目录相对路径 /ostree/
-          sed -i 's|^\(linux\|initrd\) /boot/ostree/|\1 /ostree/|g' /mnt/boot/efi/loader/entries/*.conf
+          sed -i 's| /boot/ostree/| /ostree/|g' /mnt/boot/efi/loader/entries/*.conf
 
           cat << 'LOADER_EOF' > /mnt/boot/efi/loader/loader.conf
           default ostree-1.conf
