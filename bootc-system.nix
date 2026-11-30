@@ -153,7 +153,7 @@
         search --no-floppy --label --set=root root
         EOF
 
-        for entry in $(${pkgs.coreutils}/bin/ls -1rv /boot/loader/entries/*.conf 2>/dev/null || true); do
+        for entry in $(${pkgs.coreutils}/bin/ls -1v /boot/loader/entries/*.conf 2>/dev/null || true); do
           [ -f "$entry" ] || continue
           TITLE=$(${pkgs.gnugrep}/bin/grep -m1 '^title ' "$entry" | ${pkgs.gnused}/bin/sed 's/^title //')
           LINUX=$(${pkgs.gnugrep}/bin/grep -m1 '^linux ' "$entry" | ${pkgs.gnused}/bin/sed 's/^linux //')
@@ -263,7 +263,7 @@
           ${pkgs.coreutils}/bin/cp -f /sysroot/boot/loader/entries/ostree-*.conf /sysroot/boot/efi/loader/entries/
           ${pkgs.gnused}/bin/sed -i 's| /boot/ostree/| /ostree/|g' /sysroot/boot/efi/loader/entries/ostree-*.conf
 
-          LATEST_ENTRY=$(${pkgs.coreutils}/bin/ls -1v /sysroot/boot/efi/loader/entries/ostree-*.conf | ${pkgs.coreutils}/bin/tail -n 1 | ${pkgs.coreutils}/bin/xargs ${pkgs.coreutils}/bin/basename)
+          LATEST_ENTRY=$(${pkgs.coreutils}/bin/ls -1v /sysroot/boot/efi/loader/entries/ostree-*.conf | ${pkgs.coreutils}/bin/head -n 1 | ${pkgs.coreutils}/bin/xargs ${pkgs.coreutils}/bin/basename)
           if [ -n "$LATEST_ENTRY" ]; then
             ${pkgs.coreutils}/bin/cat << EOF > /sysroot/boot/efi/loader/loader.conf
 default $LATEST_ENTRY
