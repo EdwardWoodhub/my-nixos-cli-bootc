@@ -183,6 +183,11 @@
   services.xserver.videoDrivers = [ "vmware" "modesetting" ];
 
   # 10. 固化 bootc 升级所需的内核参数、容器签名策略、跨版本 /var 绑定挂载与 staged 自动同步 ESP
+  environment.etc."../usr/lib/bootc/install/00-nixos.toml".text = ''
+  [install]
+  bootloader = "none"
+'';
+
   environment.etc."../usr/lib/bootc/kargs.d/10-nixos.toml".text = ''
     kargs = [
       "rw",
