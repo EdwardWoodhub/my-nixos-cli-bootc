@@ -121,10 +121,12 @@ jobs:
           transient = true
           PREP_EOF
 
-          # 提供 bootupctl 垫片，跳过 bootc 对外部 bootupd 的强依赖（后续由 bootctl 安装实际引导）
-          mkdir -p /usr/local/bin
-          printf '#!/bin/sh\nexit 0\n' > /usr/local/bin/bootupctl
-          chmod +x /usr/local/bin/bootupctl
+          # 创建 bootupctl 垫片并加入当前进程 PATH（NixOS LiveCD 默认 PATH 不含 /usr/local/bin）
+          mkdir -p /tmp/bin
+          printf '#!/bin/sh\nexit 0\n' > /tmp/bin/bootupctl
+          chmod +x /tmp/bin/bootupctl
+          export PATH="/tmp/bin:$PATH"
+          which bootupctl
 
           bootc install to-filesystem \
             --source-imgref "$OCI_IMAGE" \
