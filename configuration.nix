@@ -205,6 +205,7 @@ programs.nix-ld.enable = true;
     bandwhich
 #   bootc
     btop
+    chromium
     curl
     fastfetch
     firefox
