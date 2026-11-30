@@ -121,11 +121,23 @@ let
   bootcPayload = pkgs.runCommand "nixos-bootc-payload" {
     nativeBuildInputs = with pkgs; [ grub2 grub2_efi coreutils ];
   } ''
+    mkdir -p $out/usr/bin
     mkdir -p $out/usr/lib/ostree
+    mkdir -p $out/usr/lib/bootc/install
     mkdir -p $out/usr/lib/modules/${kver}
     mkdir -p $out/usr/lib/bootupd/updates/EFI/BOOT
     mkdir -p $out/usr/lib/bootupd/updates/grub2/i386-pc
     mkdir -p $out/usr/lib/bootupd/updates/grub2/x86_64-efi
+
+    # 静态编译的 true 作为 bootupctl 占位二进制，满足 bootc install 在 bwrap 沙箱内的调用需求
+    cp ${pkgs.pkgsStatic.coreutils}/bin/true $out/usr/bin/bootupctl
+    chmod 0755 $out/usr/bin/bootupctl
+
+    # 声明跳过内置 bootloader 安装，交由外部 bootctl 接管（兼容新版 bootc）
+    cat > $out/usr/lib/bootc/install/00-nixos.toml << 'EOF'
+    [install]
+    bootloader = "none"
+    EOF
 
     # 实体内核与 initramfs（确保 ostree deploy 必然扫描命中）
     cp -L ${kernel}/bzImage $out/usr/lib/modules/${kver}/vmlinuz
