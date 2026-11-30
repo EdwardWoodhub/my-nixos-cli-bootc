@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       base_tag:
-        description: "初始部署的旧镜像 Tag（如 v20261130-171；留空则自动从 GHCR 获取倒数第二个历史版本 Tag）"
+        description: "初始部署的旧镜像 Tag（如 v20261130-172；留空则自动从 GHCR 获取倒数第二个历史版本 Tag）"
         required: false
         default: ""
       release_tag:
@@ -389,6 +389,7 @@ jobs:
                                       "RX_AFTER=$(cat /sys/class/net/${IFACE}/statistics/rx_bytes); "
                                       "DELTA_RX_MB=$(( (RX_AFTER - RX_BEFORE) / 1024 / 1024 )); "
                                       "echo \"DELTA_NETWORK_RX_MB=${DELTA_RX_MB}\" | tee /var/tmp/delta-rx-mb.txt; "
+                                      "systemctl disable --now ostree-finalize-staged.service 2>/dev/null || true; "
                                       "mount -o remount,rw /sysroot; "
                                       "mount -o remount,rw /boot; "
                                       "ostree config --repo=/sysroot/ostree/repo set sysroot.bootloader none; "
@@ -398,7 +399,9 @@ jobs:
                                       "cp -rf /boot/ostree/* /boot/efi/ostree/; "
                                       "cp -f /boot/loader/entries/ostree-*.conf /boot/efi/loader/entries/; "
                                       "sed -i 's| /boot/ostree/| /ostree/|g' /boot/efi/loader/entries/ostree-*.conf; "
-                                      "LATEST_ENTRY=$(ls -1v /boot/efi/loader/entries/ostree-*.conf | head -n 1 | xargs basename); "
+                                      "LATEST_ENTRY=$(grep -H '^version ' /boot/efi/loader/entries/ostree-*.conf | sort -t' ' -k2 -nr | head -n 1 | cut -d: -f1 | xargs basename); "
+                                      "echo \"Selected default BLS entry: $LATEST_ENTRY\"; "
+                                      "cat /boot/efi/loader/entries/\"$LATEST_ENTRY\"; "
                                       "printf 'default %s\\ntimeout 1\\nconsole-mode max\\n' \"$LATEST_ENTRY\" > /boot/efi/loader/loader.conf; "
                                       "sync; "
                                       "printf '\\n%s_%s\\n' 'UPGRADE_STAGED' 'OK'; "
