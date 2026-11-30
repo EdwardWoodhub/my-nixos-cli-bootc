@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       base_tag:
-        description: "初始部署的旧镜像 Tag（如 v1.0.0；留空则自动从 GHCR 获取历史版本 Tag）"
+        description: "初始部署的旧镜像 Tag（如 v20261130-169；留空则自动从 GHCR 获取倒数第二个历史版本 Tag）"
         required: false
         default: ""
       release_tag:
@@ -55,14 +55,15 @@ jobs:
             echo ">>> GHCR 当前可用 Tags:"
             echo "$ALL_TAGS_JSON" | jq -c '.Tags'
 
+            # 排除 latest、sha256- 签名标签和 liveiso- 标签，按版本号倒序取第二个（跳过与 latest 重合的最新构建）
             BASE_TAG=$(
               echo "$ALL_TAGS_JSON" \
-              | jq -r '[.Tags[] | select(. != "latest" and (startswith("sha256-") | not))] | sort | reverse | .[0] // empty'
+              | jq -r '[.Tags[] | select(. != "latest" and (startswith("sha256-") | not) and (startswith("liveiso-") | not))] | sort | reverse | .[1] // empty'
             )
           fi
 
           if [ -z "$BASE_TAG" ]; then
-            echo "[ERROR] GHCR 仓库中除 latest 外暂无其他历史版本 Tag，无法执行跨版本增量升级测试！" >&2
+            echo "[ERROR] GHCR 仓库中除与 latest 重合的构建外暂无其他历史版本 Tag，无法执行跨版本增量升级测试！" >&2
             echo "请先推送至少两个不同版本的镜像 Tag 到 ${{ env.IMAGE_REPO }}，或在手动触发时指定有效的 base_tag。" >&2
             exit 1
           fi
@@ -397,7 +398,7 @@ jobs:
                                       "cp -rf /boot/ostree/* /boot/efi/ostree/; "
                                       "cp -f /boot/loader/entries/ostree-*.conf /boot/efi/loader/entries/; "
                                       "sed -i 's| /boot/ostree/| /ostree/|g' /boot/efi/loader/entries/ostree-*.conf; "
-                                      "LATEST_ENTRY=$(ls -1 /boot/efi/loader/entries/ostree-*.conf | head -n 1 | xargs basename); "
+                                      "LATEST_ENTRY=$(ls -1v /boot/efi/loader/entries/ostree-*.conf | tail -n 1 | xargs basename); "
                                       "printf 'default %s\\ntimeout 1\\nconsole-mode max\\n' \"$LATEST_ENTRY\" > /boot/efi/loader/loader.conf; "
                                       "sync; "
                                       "printf '\\n%s_%s\\n' 'UPGRADE_STAGED' 'OK'; "
