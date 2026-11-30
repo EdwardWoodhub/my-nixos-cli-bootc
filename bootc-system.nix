@@ -295,6 +295,40 @@
     "d /var/lib/AccountsService/icons 0775 root root -"
   ];
 
+  # ... 你原有的系统配置（users、services.openssh、networking、virtualisation.vmware 等）保持不变 ...
+
+  # 每次 bootc upgrade 落地后，在关机或重启阶段自动将新版内核、initrd 与修正路径后的 BLS 配置同步至 ESP 分区
+  systemd.services.sync-ostree-to-esp = {
+    description = "Sync OSTree kernel and BLS entries to ESP";
+    wantedBy = [ "final.target" "reboot.target" "poweroff.target" ];
+    after = [ "ostree-finalize-staged.service" "boot-efi.mount" ];
+    requires = [ "boot-efi.mount" ];
+    unitConfig = {
+      DefaultDependencies = false;
+      ConditionPathExists = "/boot/loader/entries";
+    };
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+    };
+    script = ''
+      set -euo pipefail
+      mkdir -p /boot/efi/ostree /boot/efi/loader/entries
+      rm -rf /boot/efi/ostree/* /boot/efi/loader/entries/ostree-*.conf
+      cp -rf /boot/ostree/* /boot/efi/ostree/
+      cp -f /boot/loader/entries/ostree-*.conf /boot/efi/loader/entries/
+      ${pkgs.gnused}/bin/sed -i 's| /boot/ostree/| /ostree/|g' /boot/efi/loader/entries/ostree-*.conf
+
+      LATEST_ENTRY=$(ls -1 /boot/efi/loader/entries/ostree-*.conf | head -n 1 | xargs basename)
+      cat << EOF > /boot/efi/loader/loader.conf
+      default $LATEST_ENTRY
+      timeout 3
+      console-mode max
+      EOF
+      sync
+    '';
+  };
+
   # 13. 确保目标系统内置 bootc、ostree 与 skopeo 工具以支持后续的 bootc upgrade / rollback
   environment.systemPackages = with pkgs; [
     bootc
