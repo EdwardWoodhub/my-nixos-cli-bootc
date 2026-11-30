@@ -1,4 +1,4 @@
-name: Smoke Test Direct Single-Pull E2E
+name: Smoke Test Direct Upgrade E2E
 
 on:
   workflow_run:
@@ -8,8 +8,12 @@ on:
 
   workflow_dispatch:
     inputs:
+      base_tag:
+        description: "初始部署的旧镜像 Tag（如 v1.0.0；留空则自动从 GHCR 获取倒数第二个旧版本 Tag）"
+        required: false
+        default: ""
       release_tag:
-        description: "指定要测试的 Release Tag（留空则自动拉取最新 Release）"
+        description: "指定 LiveCD ISO 的 Release Tag（留空则自动拉取最新 Release）"
         required: false
         default: ""
 
@@ -19,21 +23,49 @@ permissions:
 
 env:
   IMAGE_NAME: my-nixos-cli-bootc-vm
-  OCI_IMAGE: docker://ghcr.io/edwardwoodhub/my-nixos-cli-bootc-vm:latest
-  BOOTC_TARGET: ghcr.io/edwardwoodhub/my-nixos-cli-bootc-vm:latest
+  IMAGE_REPO: ghcr.io/edwardwoodhub/my-nixos-cli-bootc-vm
+  TARGET_TAG: latest
 
 jobs:
-  smoke-test-direct:
+  smoke-test-direct-upgrade:
     runs-on: ubuntu-24.04
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success')
 
     steps:
-      - name: Install QEMU, OVMF, and ISO Inspection Tools
+      - name: Install QEMU, OVMF, and Inspection Tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y qemu-system-x86 qemu-utils ovmf xorriso gh
+          sudo apt-get install -y qemu-system-x86 qemu-utils ovmf xorriso gh jq
+
+      - name: Resolve Base Image Tag (Version A) and Target Tag (latest)
+        id: resolve_tags
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_BASE_TAG: ${{ inputs.base_tag }}
+        run: |
+          if [ -n "$INPUT_BASE_TAG" ]; then
+            BASE_TAG="$INPUT_BASE_TAG"
+          else
+            echo ">>> 未手动指定 base_tag，自动从 GHCR 查询除 latest 外的最近一个历史版本 Tag..."
+            OWNER="${{ github.repository_owner }}"
+            PKG="${{ env.IMAGE_NAME }}"
+            BASE_TAG=$(
+              (gh api "/users/${OWNER}/packages/container/${PKG}/versions?per_page=20" 2>/dev/null || \
+               gh api "/orgs/${OWNER}/packages/container/${PKG}/versions?per_page=20" 2>/dev/null) \
+              | jq -r '[.[].metadata.container.tags[] | select(. != "latest" and (startswith("sha256-") | not))] | .[1] // .[0] // empty'
+            )
+          fi
+
+          if [ -z "$BASE_TAG" ]; then
+            echo "[ERROR] 未能自动找到旧版本 Tag，请在手动触发时填写 base_tag 参数！" >&2
+            exit 1
+          fi
+
+          echo "BASE_TAG=${BASE_TAG}" >> "$GITHUB_OUTPUT"
+          echo ">>> 初始部署版本 (Version A): ${{ env.IMAGE_REPO }}:${BASE_TAG}"
+          echo ">>> 目标升级版本 (Target):    ${{ env.IMAGE_REPO }}:${{ env.TARGET_TAG }}"
 
       - name: Download Latest Release ISO Parts and Reassemble
         env:
@@ -65,10 +97,13 @@ jobs:
           echo ">>> 校验 ISO 卷标与 UEFI 引导结构..."
           xorriso -indev ${{ env.IMAGE_NAME }}.iso -toc 2>&1 | grep -q "NIXOS_BOOTC"
 
-      - name: Native Single-Pull E2E Test (bootc install to-filesystem -> Cold Boot -> bootc upgrade)
+      - name: Full E2E Upgrade & Delta Verification (Version A -> latest)
         env:
           GHCR_USER: ${{ github.actor }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BASE_IMAGE_URI: docker://${{ env.IMAGE_REPO }}:${{ steps.resolve_tags.outputs.BASE_TAG }}
+          BASE_IMAGE_REF: ${{ env.IMAGE_REPO }}:${{ steps.resolve_tags.outputs.BASE_TAG }}
+          LATEST_IMAGE_REF: ${{ env.IMAGE_REPO }}:${{ env.TARGET_TAG }}
         run: |
           if [ -e /dev/kvm ]; then
             sudo chmod 666 /dev/kvm
@@ -80,8 +115,9 @@ jobs:
           import subprocess, time, sys, os, select, base64
 
           KVM_ARGS = ["-enable-kvm", "-cpu", "host"] if os.access("/dev/kvm", os.R_OK | os.W_OK) else ["-cpu", "max"]
-          OCI_IMAGE = os.environ["OCI_IMAGE"]
-          BOOTC_TARGET = os.environ["BOOTC_TARGET"]
+          BASE_IMAGE_URI = os.environ["BASE_IMAGE_URI"]
+          BASE_IMAGE_REF = os.environ["BASE_IMAGE_REF"]
+          LATEST_IMAGE_REF = os.environ["LATEST_IMAGE_REF"]
           GHCR_USER = os.environ["GHCR_USER"]
           GHCR_TOKEN = os.environ["GHCR_TOKEN"]
 
@@ -110,7 +146,6 @@ jobs:
           mkdir -p /run/containers/0
           skopeo login ghcr.io -u "$GHCR_USER" -p "$GHCR_TOKEN" --authfile /run/containers/0/auth.json
 
-          # 解除 LiveCD 中指向 /nix/store 的只读目录软链接并写入 prepare-root.conf
           rm -rf /etc/ostree
           mkdir -p /etc/ostree
           cat << 'PREP_EOF' > /etc/ostree/prepare-root.conf
@@ -121,15 +156,14 @@ jobs:
           transient = true
           PREP_EOF
 
-          # 创建 bootupctl 垫片并加入当前进程 PATH（NixOS LiveCD 默认 PATH 不含 /usr/local/bin）
           mkdir -p /tmp/bin
           printf '#!/bin/sh\nexit 0\n' > /tmp/bin/bootupctl
           chmod +x /tmp/bin/bootupctl
           export PATH="/tmp/bin:$PATH"
-          which bootupctl
 
+          # 使用旧版本 A 进行首次本地部署
           bootc install to-filesystem \
-            --source-imgref "$OCI_IMAGE" \
+            --source-imgref "$BASE_IMAGE_URI" \
             --stateroot nixos \
             --generic-image \
             --karg="root=UUID=${ROOT_UUID}" \
@@ -140,7 +174,6 @@ jobs:
             --karg="systemd.gpt_auto=0" \
             /mnt
 
-          # bootc install 结束时会将 /mnt 设为只读，必须先 remount,rw 再修改 ostree 配置
           mount -o remount,rw /mnt
           ostree config --repo=/mnt/ostree/repo set sysroot.bootloader none
 
@@ -167,27 +200,19 @@ jobs:
 
           chattr +i "${DEPLOY_DIR}" 2>/dev/null || true
 
-          # 1. 先安装 systemd-boot 固件与基础目录结构
           bootctl --esp-path=/mnt/boot/efi install
 
-          # 2. 拷贝 OSTree 内核与 BLS 条目到 ESP
           mkdir -p /mnt/boot/efi/loader/entries
           cp -rf /mnt/boot/ostree /mnt/boot/efi/
           cp -rf /mnt/boot/loader/entries/* /mnt/boot/efi/loader/entries/ 2>/dev/null || true
 
-          # 3. 若未生成 BLS 条目，则自动探测内核与 ostree 启动路径生成 ostree-1.conf
           if ! ls /mnt/boot/efi/loader/entries/*.conf >/dev/null 2>&1; then
             DEPLOY_HASH=$(basename "$(ls -d /mnt/ostree/deploy/nixos/deploy/*.0 | head -n 1)")
             BOOT_SUBDIR=$(basename "$(ls -d /mnt/boot/ostree/nixos-* | head -n 1)")
             VMLINUZ_NAME=$(basename "$(ls /mnt/boot/ostree/${BOOT_SUBDIR}/vmlinuz* | head -n 1)")
             INITRD_NAME=$(basename "$(ls /mnt/boot/ostree/${BOOT_SUBDIR}/initramfs* | head -n 1)")
-
             REAL_OSTREE_LINK=$(find /mnt/boot/ostree -maxdepth 2 -type l | head -n 1)
-            if [ -n "$REAL_OSTREE_LINK" ]; then
-              OSTREE_KARG="/ostree/${REAL_OSTREE_LINK#/mnt/boot/ostree/}"
-            else
-              OSTREE_KARG="/ostree/boot.1/nixos/${BOOT_SUBDIR#nixos-}/0"
-            fi
+            OSTREE_KARG="/ostree/${REAL_OSTREE_LINK#/mnt/boot/ostree/}"
 
             cat << BLS_EOF > /mnt/boot/efi/loader/entries/ostree-1.conf
           title NixOS bootc (${DEPLOY_HASH})
@@ -198,7 +223,6 @@ jobs:
           BLS_EOF
           fi
 
-          # 4. 将 BLS 条目中相对于根分区的 /boot/ostree/ 路径重写为 ESP 根目录相对路径 /ostree/
           sed -i 's| /boot/ostree/| /ostree/|g' /mnt/boot/efi/loader/entries/*.conf
 
           cat << 'LOADER_EOF' > /mnt/boot/efi/loader/loader.conf
@@ -206,10 +230,6 @@ jobs:
           timeout 1
           console-mode max
           LOADER_EOF
-
-          # 5. 校验 ESP 中的引导配置与内核文件确实存在
-          ls -la /mnt/boot/efi/loader/entries/
-          cat /mnt/boot/efi/loader/entries/*.conf
 
           sync
           umount -R /mnt
@@ -250,8 +270,8 @@ jobs:
               os.set_blocking(fd, False)
 
               start_time = time.time()
-              timeout = 720
-              action_timeout = 300
+              timeout = 900
+              action_timeout = 600
               sent_boot_keys = False
               sent_deploy = False
               verify_state = "wait_login"
@@ -265,7 +285,8 @@ jobs:
                   "Failed to start Bind mount",
                   "Failed to start Find NixOS closure",
                   "DEPLOY_FAILED",
-                  "DIRECT_VERIFY_FAILED"
+                  "UPGRADE_STAGE_FAILED",
+                  "FINAL_VERIFY_FAILED"
               ]
 
               while True:
@@ -313,11 +334,11 @@ jobs:
 
                       if mode == "cdrom":
                           if not sent_deploy and "automatic login" in buffer and ("nixos@vmNixX11" in buffer[-128:] or "$ " in buffer[-64:]):
-                              print("\n>>> [AUTO-DEPLOY] LiveCD 自动登录成功，注入 bootc install to-filesystem 部署脚本...")
+                              print("\n>>> [AUTO-DEPLOY] LiveCD 自动登录成功，部署旧版本 A 到磁盘...")
                               time.sleep(1)
                               inject = (
                                   f"echo '{b64_script}' | base64 -d > /tmp/deploy.sh && chmod +x /tmp/deploy.sh && "
-                                  f"sudo OCI_IMAGE='{OCI_IMAGE}' GHCR_USER='{GHCR_USER}' GHCR_TOKEN='{GHCR_TOKEN}' bash /tmp/deploy.sh\n"
+                                  f"sudo BASE_IMAGE_URI='{BASE_IMAGE_URI}' GHCR_USER='{GHCR_USER}' GHCR_TOKEN='{GHCR_TOKEN}' bash /tmp/deploy.sh\n"
                               )
                               proc.stdin.write(inject.encode("utf-8"))
                               proc.stdin.flush()
@@ -325,7 +346,7 @@ jobs:
 
                           if "DEPLOY_SUCCESS_REBOOTING" in buffer:
                               proc.wait(timeout=30)
-                              print("\n[SUCCESS] Phase 1 完成：bootc install to-filesystem 单次拉取部署成功并关机！")
+                              print("\n[SUCCESS] Phase 1 完成：版本 A 已直装部署至磁盘并关机！")
                               return
                       else:
                           if verify_state == "wait_login" and "login:" in buffer[-128:]:
@@ -345,29 +366,87 @@ jobs:
 
                           elif verify_state == "wait_shell" and ("#" in buffer[-32:] or "$" in buffer[-32:]):
                               time.sleep(0.5)
-                              print("\n>>> [PHASE 2] 成功冷启动进入原生直装系统，验收 bootc status、持久化与 bootc upgrade...")
-                              verify_cmd = (
-                                  "SYSTEMD_PAGER=cat systemctl --failed --no-legend --no-pager || true; "
-                                  "set -e; "
-                                  "trap 'printf \"\\n%s_%s\\n\" \"DIRECT_VERIFY\" \"FAILED\"' ERR; "
-                                  "bootc status; "
-                                  f"bootc status | grep -q '{BOOTC_TARGET}'; "
-                                  "mkdir -p /var/home/nack && echo 'direct-persist-ok' > /var/home/nack/smoke-direct.txt; "
-                                  "test \"$(readlink /home)\" = \"var/home\"; "
-                                  "test \"$(readlink /ostree)\" = \"sysroot/ostree\"; "
-                                  "mkdir -p /run/containers/0; "
-                                  f"skopeo login ghcr.io -u '{GHCR_USER}' -p '{GHCR_TOKEN}' --authfile /run/containers/0/auth.json; "
-                                  "bootc upgrade; "
-                                  "systemctl is-active sshd; "
-                                  "test \"$(systemctl --failed --no-legend | wc -l)\" -eq 0; "
-                                  "printf '\\n%s_%s\\n' 'DIRECT_SINGLE_PULL_E2E' 'PASSED'\n"
-                              )
-                              proc.stdin.write(verify_cmd.encode("utf-8"))
-                              proc.stdin.flush()
-                              verify_state = "done"
+                              if mode == "upgrade_from_a":
+                                  print("\n>>> [PHASE 2] 已进入版本 A，记录基线指标并执行增量切换至 latest...")
+                                  upgrade_cmd = (
+                                      "set -e; "
+                                      "trap 'printf \"\\n%s_%s\\n\" \"UPGRADE_STAGE\" \"FAILED\"' ERR; "
+                                      "bootc status; "
+                                      f"bootc status | grep -q '{BASE_IMAGE_REF}'; "
+                                      "bootc status | grep -m1 'Digest:' | awk '{print $2}' > /var/tmp/old-digest.txt; "
+                                      "du -sb /sysroot/ostree/repo/objects | awk '{print $1}' > /var/tmp/old-repo-bytes.txt; "
+                                      "IFACE=$(ip route show default | awk '{print $5; exit}'); "
+                                      "RX_BEFORE=$(cat /sys/class/net/${IFACE}/statistics/rx_bytes); "
+                                      "mkdir -p /var/home/nack && echo 'persist-across-upgrade-2026' > /var/home/nack/upgrade-test.txt; "
+                                      "mkdir -p /run/containers/0; "
+                                      f"skopeo login ghcr.io -u '{GHCR_USER}' -p '{GHCR_TOKEN}' --authfile /run/containers/0/auth.json; "
+                                      f"bootc switch '{LATEST_IMAGE_REF}'; "
+                                      "RX_AFTER=$(cat /sys/class/net/${IFACE}/statistics/rx_bytes); "
+                                      "DELTA_RX_MB=$(( (RX_AFTER - RX_BEFORE) / 1024 / 1024 )); "
+                                      "echo \"DELTA_NETWORK_RX_MB=${DELTA_RX_MB}\" | tee /var/tmp/delta-rx-mb.txt; "
+                                      "mount -o remount,rw /sysroot; "
+                                      "mount -o remount,rw /boot; "
+                                      "ostree config --repo=/sysroot/ostree/repo set sysroot.bootloader none; "
+                                      "ostree admin finalize-staged; "
+                                      "mkdir -p /boot/efi/ostree /boot/efi/loader/entries; "
+                                      "rm -rf /boot/efi/ostree/* /boot/efi/loader/entries/ostree-*.conf; "
+                                      "cp -rf /boot/ostree/* /boot/efi/ostree/; "
+                                      "cp -f /boot/loader/entries/ostree-*.conf /boot/efi/loader/entries/; "
+                                      "sed -i 's| /boot/ostree/| /ostree/|g' /boot/efi/loader/entries/ostree-*.conf; "
+                                      "LATEST_ENTRY=$(ls -1 /boot/efi/loader/entries/ostree-*.conf | head -n 1 | xargs basename); "
+                                      "printf 'default %s\\ntimeout 1\\nconsole-mode max\\n' \"$LATEST_ENTRY\" > /boot/efi/loader/loader.conf; "
+                                      "sync; "
+                                      "printf '\\n%s_%s\\n' 'UPGRADE_STAGED' 'OK'; "
+                                      "poweroff\n"
+                                  )
+                                  proc.stdin.write(upgrade_cmd.encode("utf-8"))
+                                  proc.stdin.flush()
+                                  verify_state = "done"
 
-                          if "DIRECT_SINGLE_PULL_E2E_PASSED" in buffer:
-                              print("\n[SUCCESS] Phase 2 完成：原生直装冷启动、GHCR 跟踪、bootc upgrade 与系统服务验证全部通过！")
+                              elif mode == "verify_latest":
+                                  print("\n>>> [PHASE 3] 已冷启动进入 latest，核验 Digest 变更、增量存储去重与持久化...")
+                                  verify_cmd = (
+                                      "SYSTEMD_PAGER=cat systemctl --failed --no-legend --no-pager || true; "
+                                      "set -e; "
+                                      "trap 'printf \"\\n%s_%s\\n\" \"FINAL_VERIFY\" \"FAILED\"' ERR; "
+                                      "bootc status; "
+                                      f"bootc status | grep -q '{LATEST_IMAGE_REF}'; "
+                                      "NEW_DIGEST=$(bootc status | grep -m1 'Digest:' | awk '{print $2}'); "
+                                      "OLD_DIGEST=$(cat /var/tmp/old-digest.txt); "
+                                      "echo \"Old Digest: $OLD_DIGEST -> New Digest: $NEW_DIGEST\"; "
+                                      "test -n \"$NEW_DIGEST\" && test \"$OLD_DIGEST\" != \"$NEW_DIGEST\"; "
+                                      "OLD_REPO_BYTES=$(cat /var/tmp/old-repo-bytes.txt); "
+                                      "NEW_REPO_BYTES=$(du -sb /sysroot/ostree/repo/objects | awk '{print $1}'); "
+                                      "DELTA_REPO_MB=$(( (NEW_REPO_BYTES - OLD_REPO_BYTES) / 1024 / 1024 )); "
+                                      "cat /var/tmp/delta-rx-mb.txt; "
+                                      "echo \"DELTA_OSTREE_REPO_MB=${DELTA_REPO_MB} (Old=$((OLD_REPO_BYTES/1024/1024))MB, New=$((NEW_REPO_BYTES/1024/1024))MB)\"; "
+                                      "DEPLOY_A=$(ls -d /sysroot/ostree/deploy/nixos/deploy/*.0 | head -n 1); "
+                                      "DEPLOY_B=$(ls -d /sysroot/ostree/deploy/nixos/deploy/*.0 | tail -n 1); "
+                                      "if [ \"$DEPLOY_A\" != \"$DEPLOY_B\" ]; then "
+                                      "  INODE_A=$(stat -c '%i' \"$DEPLOY_A/usr/bin/env\"); "
+                                      "  INODE_B=$(stat -c '%i' \"$DEPLOY_B/usr/bin/env\"); "
+                                      "  echo \"Hardlink Inode Check (/usr/bin/env): Deploy1=$INODE_A, Deploy2=$INODE_B\"; "
+                                      "  test \"$INODE_A\" = \"$INODE_B\"; "
+                                      "fi; "
+                                      "test \"$(cat /var/home/nack/upgrade-test.txt)\" = \"persist-across-upgrade-2026\"; "
+                                      "mkdir -p /run/containers/0; "
+                                      f"skopeo login ghcr.io -u '{GHCR_USER}' -p '{GHCR_TOKEN}' --authfile /run/containers/0/auth.json; "
+                                      "bootc upgrade; "
+                                      "systemctl is-active sshd; "
+                                      "test \"$(systemctl --failed --no-legend | wc -l)\" -eq 0; "
+                                      "printf '\\n%s_%s\\n' 'DIRECT_UPGRADE_E2E' 'PASSED'\n"
+                                  )
+                                  proc.stdin.write(verify_cmd.encode("utf-8"))
+                                  proc.stdin.flush()
+                                  verify_state = "done"
+
+                          if mode == "upgrade_from_a" and "UPGRADE_STAGED_OK" in buffer:
+                              proc.wait(timeout=60)
+                              print("\n[SUCCESS] Phase 2 完成：已从版本 A 下载并落盘 latest 新镜像，安全关机！")
+                              return
+
+                          if mode == "verify_latest" and "DIRECT_UPGRADE_E2E_PASSED" in buffer:
+                              print("\n[SUCCESS] Phase 3 完成：冷启动进入 latest、Digest 实际变更、增量去重与持久化验证全部通过！")
                               proc.terminate()
                               return
 
@@ -380,6 +459,7 @@ jobs:
               print(f"\n[ERROR] [{phase}] QEMU 提前退出且未达到预期里程碑！", file=sys.stderr)
               sys.exit(1)
 
-          run_qemu("Phase 1: Native Single-Pull bootc install", mode="cdrom")
-          run_qemu("Phase 2: Cold Boot & Verify bootc upgrade", mode="verify")
+          run_qemu("Phase 1: Native Deploy Version A", mode="cdrom")
+          run_qemu("Phase 2: Cold Boot Version A & Switch to latest", mode="upgrade_from_a")
+          run_qemu("Phase 3: Cold Boot latest & Verify Delta Upgrade", mode="verify_latest")
           PY_EOF
