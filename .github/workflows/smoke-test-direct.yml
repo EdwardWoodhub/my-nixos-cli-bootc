@@ -167,21 +167,32 @@ jobs:
 
           chattr +i "${DEPLOY_DIR}" 2>/dev/null || true
 
+          # 1. 先安装 systemd-boot 固件与基础目录结构
+          bootctl --esp-path=/mnt/boot/efi install
+
+          # 2. 拷贝 OSTree 内核与 initrd 到 ESP
           mkdir -p /mnt/boot/efi/loader/entries
           cp -rf /mnt/boot/ostree /mnt/boot/efi/
           cp -rf /mnt/boot/loader/entries/* /mnt/boot/efi/loader/entries/ 2>/dev/null || true
 
-          # 若 bootc 跳过 bootupd 后未生成 BLS 条目，则根据实际部署哈希与内核路径自动生成
+          # 3. 若未生成 BLS 条目，则自动探测内核与 ostree 启动路径生成 ostree-1.conf
           if ! ls /mnt/boot/efi/loader/entries/*.conf >/dev/null 2>&1; then
             DEPLOY_HASH=$(basename "$(ls -d /mnt/ostree/deploy/nixos/deploy/*.0 | head -n 1)")
             BOOT_SUBDIR=$(basename "$(ls -d /mnt/boot/ostree/nixos-* | head -n 1)")
             VMLINUZ_NAME=$(basename "$(ls /mnt/boot/ostree/${BOOT_SUBDIR}/vmlinuz* | head -n 1)")
             INITRD_NAME=$(basename "$(ls /mnt/boot/ostree/${BOOT_SUBDIR}/initramfs* | head -n 1)")
 
+            REAL_OSTREE_LINK=$(find /mnt/boot/ostree -maxdepth 2 -type l | head -n 1)
+            if [ -n "$REAL_OSTREE_LINK" ]; then
+              OSTREE_KARG="/ostree/${REAL_OSTREE_LINK#/mnt/boot/ostree/}"
+            else
+              OSTREE_KARG="/ostree/boot.1/nixos/${BOOT_SUBDIR#nixos-}/0"
+            fi
+
             cat << BLS_EOF > /mnt/boot/efi/loader/entries/ostree-1.conf
           title NixOS bootc (${DEPLOY_HASH})
           version 1
-          options root=UUID=${ROOT_UUID} rw ostree=/ostree/boot.1/nixos/${BOOT_SUBDIR#nixos-}/0 init=/usr/nixos-toplevel/init console=tty0 console=ttyS0,115200 systemd.gpt_auto=0
+          options root=UUID=${ROOT_UUID} rw ostree=${OSTREE_KARG} init=/usr/nixos-toplevel/init console=tty0 console=ttyS0,115200 systemd.gpt_auto=0
           linux /ostree/${BOOT_SUBDIR}/${VMLINUZ_NAME}
           initrd /ostree/${BOOT_SUBDIR}/${INITRD_NAME}
           BLS_EOF
@@ -193,7 +204,9 @@ jobs:
           console-mode max
           LOADER_EOF
 
-          bootctl --esp-path=/mnt/boot/efi install
+          # 4. 校验 ESP 中的引导配置与内核文件确实存在
+          ls -la /mnt/boot/efi/loader/entries/
+          cat /mnt/boot/efi/loader/entries/*.conf
 
           sync
           umount -R /mnt
