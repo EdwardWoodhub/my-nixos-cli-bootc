@@ -20,7 +20,6 @@ on:
         description: "同步镜像到阿里云 ACR"
         type: boolean
         default: false
-  
 
 permissions:
   contents: write
@@ -123,4 +122,4 @@ jobs:
           files: ${{ env.IMAGE_NAME }}.iso.part-*
           tag_name: ${{ steps.vars.outputs.tag }}
           name: "LiveISO Build ${{ steps.vars.outputs.tag }}"
-          generate_release_notes: true[cite: 2]
+          generate_release_notes: true
