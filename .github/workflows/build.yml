@@ -56,16 +56,23 @@ jobs:
         run: |
           sudo apt-get update && sudo apt-get install -y skopeo
 
-      # 4. 直接从 tar 归档流式推送到 GHCR
+      # 4. 直接从 tar 归档流式推送到 GHCR，并打上带时间戳与构建号的历史版本 Tag
       - name: Push to GHCR
         run: |
           REPO_OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
-          GHCR_IMAGE="docker://ghcr.io/${REPO_OWNER}/${{ env.IMAGE_NAME }}:latest"
+          IMAGE_BASE="docker://ghcr.io/${REPO_OWNER}/${{ env.IMAGE_NAME }}"
+          VERSION_TAG="v$(date +'%Y%m%d')-${{ github.run_number }}"
 
-          echo ">>> 正在流式推送到 GHCR: $GHCR_IMAGE"
+          echo ">>> 正在流式推送到 GHCR: ${IMAGE_BASE}:latest"
           skopeo copy \
             --dest-creds="${{ github.actor }}:${{ secrets.GITHUB_TOKEN }}" \
-            "docker-archive:result" "$GHCR_IMAGE"
+            "docker-archive:result" "${IMAGE_BASE}:latest"
+
+          echo ">>> 正在为当前构建保留历史版本标签: ${IMAGE_BASE}:${VERSION_TAG}"
+          skopeo copy \
+            --src-creds="${{ github.actor }}:${{ secrets.GITHUB_TOKEN }}" \
+            --dest-creds="${{ github.actor }}:${{ secrets.GITHUB_TOKEN }}" \
+            "${IMAGE_BASE}:latest" "${IMAGE_BASE}:${VERSION_TAG}"
 
       # 5. 使用 Skopeo 同步镜像到阿里云 ACR
       - name: Sync Image to Aliyun ACR using Skopeo
@@ -116,4 +123,4 @@ jobs:
           files: ${{ env.IMAGE_NAME }}.iso.part-*
           tag_name: ${{ steps.vars.outputs.tag }}
           name: "LiveISO Build ${{ steps.vars.outputs.tag }}"
-          generate_release_notes: true
+          generate_release_notes: true[cite: 2]
