@@ -140,9 +140,10 @@ jobs:
             --karg="systemd.gpt_auto=0" \
             /mnt
 
+          # bootc install 结束时会将 /mnt 设为只读，必须先 remount,rw 再修改 ostree 配置
+          mount -o remount,rw /mnt
           ostree config --repo=/mnt/ostree/repo set sysroot.bootloader none
 
-          mount -o remount,rw /mnt
           DEPLOY_DIR=$(ls -d /mnt/ostree/deploy/nixos/deploy/*.0 | head -n 1)
           STATEROOT_VAR="/mnt/ostree/deploy/nixos/var"
           mkdir -p "${STATEROOT_VAR}/home/nack" "${STATEROOT_VAR}/roothome" "${STATEROOT_VAR}/opt" "${STATEROOT_VAR}/srv" "${STATEROOT_VAR}/mnt/hgfs" "${STATEROOT_VAR}/usrlocal"
