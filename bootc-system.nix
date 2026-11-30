@@ -263,7 +263,7 @@
           ${pkgs.coreutils}/bin/cp -f /sysroot/boot/loader/entries/ostree-*.conf /sysroot/boot/efi/loader/entries/
           ${pkgs.gnused}/bin/sed -i 's| /boot/ostree/| /ostree/|g' /sysroot/boot/efi/loader/entries/ostree-*.conf
 
-          LATEST_ENTRY=$(${pkgs.gnugrep}/bin/grep -H '^version ' /sysroot/boot/efi/loader/entries/ostree-*.conf | ${pkgs.coreutils}/bin/sort -t' ' -k2 -nr | ${pkgs.coreutils}/bin/head -n 1 | ${pkgs.coreutils}/bin/cut -d: -f1 | ${pkgs.coreutils}/bin/xargs ${pkgs.coreutils}/bin/basename)
+          LATEST_ENTRY=$(${pkgs.gnugrep}/bin/grep -l 'ostree=/ostree/boot\.[01]/nixos/[^ ]*/0' /sysroot/boot/efi/loader/entries/ostree-*.conf | ${pkgs.coreutils}/bin/head -n 1 | ${pkgs.coreutils}/bin/xargs ${pkgs.coreutils}/bin/basename)
           if [ -n "$LATEST_ENTRY" ]; then
             ${pkgs.coreutils}/bin/cat << EOF > /sysroot/boot/efi/loader/loader.conf
 default $LATEST_ENTRY
