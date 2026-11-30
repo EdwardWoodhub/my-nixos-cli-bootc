@@ -169,7 +169,30 @@ jobs:
 
           mkdir -p /mnt/boot/efi/loader/entries
           cp -rf /mnt/boot/ostree /mnt/boot/efi/
-          cp -rf /mnt/boot/loader/entries/* /mnt/boot/efi/loader/entries/
+          cp -rf /mnt/boot/loader/entries/* /mnt/boot/efi/loader/entries/ 2>/dev/null || true
+
+          # 若 bootc 跳过 bootupd 后未生成 BLS 条目，则根据实际部署哈希与内核路径自动生成
+          if ! ls /mnt/boot/efi/loader/entries/*.conf >/dev/null 2>&1; then
+            DEPLOY_HASH=$(basename "$(ls -d /mnt/ostree/deploy/nixos/deploy/*.0 | head -n 1)")
+            BOOT_SUBDIR=$(basename "$(ls -d /mnt/boot/ostree/nixos-* | head -n 1)")
+            VMLINUZ_NAME=$(basename "$(ls /mnt/boot/ostree/${BOOT_SUBDIR}/vmlinuz* | head -n 1)")
+            INITRD_NAME=$(basename "$(ls /mnt/boot/ostree/${BOOT_SUBDIR}/initramfs* | head -n 1)")
+
+            cat << BLS_EOF > /mnt/boot/efi/loader/entries/ostree-1.conf
+          title NixOS bootc (${DEPLOY_HASH})
+          version 1
+          options root=UUID=${ROOT_UUID} rw ostree=/ostree/boot.1/nixos/${BOOT_SUBDIR#nixos-}/0 init=/usr/nixos-toplevel/init console=tty0 console=ttyS0,115200 systemd.gpt_auto=0
+          linux /ostree/${BOOT_SUBDIR}/${VMLINUZ_NAME}
+          initrd /ostree/${BOOT_SUBDIR}/${INITRD_NAME}
+          BLS_EOF
+          fi
+
+          cat << 'LOADER_EOF' > /mnt/boot/efi/loader/loader.conf
+          default ostree-1.conf
+          timeout 1
+          console-mode max
+          LOADER_EOF
+
           bootctl --esp-path=/mnt/boot/efi install
 
           sync
