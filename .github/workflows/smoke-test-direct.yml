@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       base_tag:
-        description: "初始部署的旧镜像 Tag（如 v1.0.0；留空则自动从 GHCR 获取倒数第二个旧版本 Tag）"
+        description: "初始部署的旧镜像 Tag（如 v1.0.0；留空则自动从 GHCR 获取历史版本 Tag）"
         required: false
         default: ""
       release_tag:
@@ -34,32 +34,36 @@ jobs:
       (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success')
 
     steps:
-      - name: Install QEMU, OVMF, and Inspection Tools
+      - name: Install QEMU, OVMF, Skopeo, and Inspection Tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y qemu-system-x86 qemu-utils ovmf xorriso gh jq
+          sudo apt-get install -y qemu-system-x86 qemu-utils ovmf xorriso gh jq skopeo
 
       - name: Resolve Base Image Tag (Version A) and Target Tag (latest)
         id: resolve_tags
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           INPUT_BASE_TAG: ${{ inputs.base_tag }}
         run: |
           if [ -n "$INPUT_BASE_TAG" ]; then
             BASE_TAG="$INPUT_BASE_TAG"
           else
-            echo ">>> 未手动指定 base_tag，自动从 GHCR 查询除 latest 外的最近一个历史版本 Tag..."
-            OWNER="${{ github.repository_owner }}"
-            PKG="${{ env.IMAGE_NAME }}"
+            echo ">>> 未手动指定 base_tag，通过 OCI Registry API 查询 GHCR 历史版本 Tag..."
+            skopeo login ghcr.io -u "$GHCR_USER" -p "$GHCR_TOKEN"
+            ALL_TAGS_JSON=$(skopeo list-tags "docker://${{ env.IMAGE_REPO }}")
+            echo ">>> GHCR 当前可用 Tags:"
+            echo "$ALL_TAGS_JSON" | jq -c '.Tags'
+
             BASE_TAG=$(
-              (gh api "/users/${OWNER}/packages/container/${PKG}/versions?per_page=20" 2>/dev/null || \
-               gh api "/orgs/${OWNER}/packages/container/${PKG}/versions?per_page=20" 2>/dev/null) \
-              | jq -r '[.[].metadata.container.tags[] | select(. != "latest" and (startswith("sha256-") | not))] | .[1] // .[0] // empty'
+              echo "$ALL_TAGS_JSON" \
+              | jq -r '[.Tags[] | select(. != "latest" and (startswith("sha256-") | not))] | sort | reverse | .[0] // empty'
             )
           fi
 
           if [ -z "$BASE_TAG" ]; then
-            echo "[ERROR] 未能自动找到旧版本 Tag，请在手动触发时填写 base_tag 参数！" >&2
+            echo "[ERROR] GHCR 仓库中除 latest 外暂无其他历史版本 Tag，无法执行跨版本增量升级测试！" >&2
+            echo "请先推送至少两个不同版本的镜像 Tag 到 ${{ env.IMAGE_REPO }}，或在手动触发时指定有效的 base_tag。" >&2
             exit 1
           fi
 
