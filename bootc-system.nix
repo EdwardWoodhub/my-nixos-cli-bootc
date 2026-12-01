@@ -258,7 +258,17 @@
           ${pkgs.util-linux}/bin/mount -L EFI /sysroot/boot/efi 2>/dev/null || ${pkgs.util-linux}/bin/mount /dev/disk/by-partlabel/EFI /sysroot/boot/efi 2>/dev/null || true
         fi
         if ${pkgs.util-linux}/bin/mountpoint -q /sysroot/boot/efi && [ -d /sysroot/boot/loader/entries ]; then
-          LATEST_ENTRY=$(${pkgs.coreutils}/bin/ls -1t /sysroot/boot/loader/entries/ostree-*.conf | ${pkgs.coreutils}/bin/head -n 1 | ${pkgs.coreutils}/bin/xargs ${pkgs.coreutils}/bin/basename)
+          LATEST_ENTRY=""
+          for f in /sysroot/boot/loader/entries/ostree-*.conf; do
+            [ -f "$f" ] || continue
+            OSTREE_ARG=$(${pkgs.gnugrep}/bin/grep -m1 '^options ' "$f" | ${pkgs.gnused}/bin/sed -n 's/.*ostree=\([^ ]*\).*/\1/p')
+            case "$OSTREE_ARG" in
+              */0)
+                LATEST_ENTRY=$(${pkgs.coreutils}/bin/basename "$f")
+                ;;
+            esac
+          done
+
           ${pkgs.coreutils}/bin/mkdir -p /sysroot/boot/efi/ostree /sysroot/boot/efi/loader/entries
           ${pkgs.coreutils}/bin/rm -rf /sysroot/boot/efi/ostree/* /sysroot/boot/efi/loader/entries/ostree-*.conf
           ${pkgs.coreutils}/bin/cp -rf /sysroot/boot/ostree/* /sysroot/boot/efi/ostree/
