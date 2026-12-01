@@ -13,7 +13,7 @@ on:
         required: false
         default: ""
       release_tag:
-        description: "指定 LiveCD ISO 的 Release Tag（留空则自动拉取最新 Release）"
+        description: "指定 LiveCD ISO 的 Release Tag（留空则自动拉取倒数第二个最新 Release）"
         required: false
         default: ""
 
