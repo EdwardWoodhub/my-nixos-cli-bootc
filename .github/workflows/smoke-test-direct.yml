@@ -9,11 +9,11 @@ on:
   workflow_dispatch:
     inputs:
       base_tag:
-        description: "初始部署的旧镜像 Tag（如 v20261130-174；留空则自动从 GHCR 获取倒数第二个历史版本 Tag）"
+        description: "初始部署的旧镜像 Tag（如 v20261201-176；留空则自动从 GHCR 获取倒数第二个历史版本 Tag）"
         required: false
         default: ""
       release_tag:
-        description: "指定 LiveCD ISO 的 Release Tag（留空则自动拉取倒数第二个最新 Release）"
+        description: "指定 LiveCD ISO 的 Release Tag（留空则自动拉取倒数第二个历史 Release）"
         required: false
         default: ""
 
@@ -55,7 +55,6 @@ jobs:
             echo ">>> GHCR 当前可用 Tags:"
             echo "$ALL_TAGS_JSON" | jq -c '.Tags'
 
-            # 排除 latest、sha256- 签名标签和 liveiso- 标签，按版本号倒序取第二个（跳过与 latest 重合的最新构建）
             BASE_TAG=$(
               echo "$ALL_TAGS_JSON" \
               | jq -r '[.Tags[] | select(. != "latest" and (startswith("sha256-") | not) and (startswith("liveiso-") | not))] | sort | reverse | .[1] // empty'
@@ -64,7 +63,6 @@ jobs:
 
           if [ -z "$BASE_TAG" ]; then
             echo "[ERROR] GHCR 仓库中除与 latest 重合的构建外暂无其他历史版本 Tag，无法执行跨版本增量升级测试！" >&2
-            echo "请先推送至少两个不同版本的镜像 Tag 到 ${{ env.IMAGE_REPO }}，或在手动触发时指定有效的 base_tag。" >&2
             exit 1
           fi
 
@@ -72,25 +70,25 @@ jobs:
           echo ">>> 初始部署版本 (Version A): ${{ env.IMAGE_REPO }}:${BASE_TAG}"
           echo ">>> 目标升级版本 (Target):    ${{ env.IMAGE_REPO }}:${{ env.TARGET_TAG }}"
 
-      - name: Download 2nd Latest Release ISO Parts and Reassemble
+      - name: Download Penultimate Release ISO Parts and Reassemble
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           INPUT_TAG: ${{ inputs.release_tag }}
         run: |
           if [ -n "$INPUT_TAG" ]; then
-            LATEST_TAG="$INPUT_TAG"
+            ISO_RELEASE_TAG="$INPUT_TAG"
           else
-            echo ">>> 获取2nd最新 Release 信息..."
-            LATEST_TAG=$(gh release list --repo "${{ github.repository }}" --limit 2 --json tagName -q '.[1].tagName')
+            echo ">>> 获取倒数第二个历史 Release 信息（与旧版镜像对齐）..."
+            ISO_RELEASE_TAG=$(gh release list --repo "${{ github.repository }}" --limit 2 --json tagName -q '.[1].tagName // .[0].tagName')
           fi
 
-          if [ -z "$LATEST_TAG" ]; then
+          if [ -z "$ISO_RELEASE_TAG" ]; then
             echo "[ERROR] 未找到可用的 Release Tag！" >&2
             exit 1
           fi
 
-          echo ">>> 正在下载 Release: $LATEST_TAG"
-          gh release download "$LATEST_TAG" \
+          echo ">>> 正在下载 Release: $ISO_RELEASE_TAG"
+          gh release download "$ISO_RELEASE_TAG" \
             --repo "${{ github.repository }}" \
             --pattern "${{ env.IMAGE_NAME }}.iso.part-*"
 
@@ -166,7 +164,6 @@ jobs:
           chmod +x /tmp/bin/bootupctl
           export PATH="/tmp/bin:$PATH"
 
-          # 使用旧版本 A 进行首次本地部署
           bootc install to-filesystem \
             --source-imgref "$BASE_IMAGE_URI" \
             --stateroot nixos \
@@ -242,6 +239,70 @@ jobs:
           poweroff
           """
           b64_script = base64.b64encode(deploy_script.encode("utf-8")).decode("ascii")
+
+          # 用 base64 编码 Phase 2 升级脚本，彻底隔离引号与转义干扰
+          upgrade_script = f"""#!/usr/bin/env bash
+          set -euxo pipefail
+          trap 'printf "\\n%s_%s\\n" "UPGRADE_STAGE" "FAILED"' ERR
+
+          bootc status
+          bootc status | grep -q '{BASE_IMAGE_REF}'
+          bootc status | grep -m1 'Digest:' | awk '{{print $2}}' > /var/tmp/old-digest.txt
+          du -sb /sysroot/ostree/repo/objects | awk '{{print $1}}' > /var/tmp/old-repo-bytes.txt
+
+          OLD_DEPLOY_HASH=$(basename "$(ls -d /sysroot/ostree/deploy/nixos/deploy/*.0 | head -n 1)")
+          echo ">>> OLD_DEPLOY_HASH=$OLD_DEPLOY_HASH"
+
+          IFACE=$(ip route show default | awk '{{print $5; exit}}')
+          RX_BEFORE=$(cat /sys/class/net/${{IFACE}}/statistics/rx_bytes)
+
+          mkdir -p /var/home/nack
+          echo 'persist-across-upgrade-2026' > /var/home/nack/upgrade-test.txt
+
+          mkdir -p /run/containers/0
+          skopeo login ghcr.io -u '{GHCR_USER}' -p '{GHCR_TOKEN}' --authfile /run/containers/0/auth.json
+          bootc switch '{LATEST_IMAGE_REF}'
+
+          RX_AFTER=$(cat /sys/class/net/${{IFACE}}/statistics/rx_bytes)
+          DELTA_RX_MB=$(( (RX_AFTER - RX_BEFORE) / 1024 / 1024 ))
+          echo "DELTA_NETWORK_RX_MB=${{DELTA_RX_MB}}" | tee /var/tmp/delta-rx-mb.txt
+
+          systemctl disable --now ostree-finalize-staged.service 2>/dev/null || true
+          mount -o remount,rw /sysroot
+          mount -o remount,rw /boot
+          ostree config --repo=/sysroot/ostree/repo set sysroot.bootloader none
+          ostree admin finalize-staged
+
+          NEW_DEPLOY_HASH=$(ls -1 /sysroot/ostree/deploy/nixos/deploy/ | grep '\\.0$' | grep -v "^${{OLD_DEPLOY_HASH}}$" | head -n 1)
+          echo ">>> NEW_DEPLOY_HASH=$NEW_DEPLOY_HASH"
+          test -n "$NEW_DEPLOY_HASH"
+
+          LATEST_ENTRY=$(grep -l "$NEW_DEPLOY_HASH" /boot/loader/entries/ostree-*.conf | head -n 1 | xargs basename)
+          echo ">>> Selected default BLS entry: $LATEST_ENTRY"
+          test -n "$LATEST_ENTRY"
+
+          mkdir -p /boot/efi/ostree /boot/efi/loader/entries
+          rm -rf /boot/efi/ostree/* /boot/efi/loader/entries/ostree-*.conf
+          cp -rf /boot/ostree/* /boot/efi/ostree/
+          cp -pf /boot/loader/entries/ostree-*.conf /boot/efi/loader/entries/
+          sed -i 's| /boot/ostree/| /ostree/|g' /boot/efi/loader/entries/ostree-*.conf
+
+          cat << EOF > /boot/efi/loader/loader.conf
+          default $LATEST_ENTRY
+          timeout 1
+          console-mode max
+          EOF
+
+          echo ">>> Final /boot/efi/loader/loader.conf:"
+          cat /boot/efi/loader/loader.conf
+          echo ">>> Final /boot/efi/loader/entries/$LATEST_ENTRY:"
+          cat /boot/efi/loader/entries/"$LATEST_ENTRY"
+
+          sync
+          printf "\\n%s_%s\\n" "UPGRADE_STAGED" "OK"
+          poweroff
+          """
+          b64_upgrade = base64.b64encode(upgrade_script.encode("utf-8")).decode("ascii")
 
           def run_qemu(phase, mode):
               cmd = [
@@ -372,43 +433,9 @@ jobs:
                           elif verify_state == "wait_shell" and ("#" in buffer[-32:] or "$" in buffer[-32:]):
                               time.sleep(0.5)
                               if mode == "upgrade_from_a":
-                                  print("\n>>> [PHASE 2] 已进入版本 A，记录基线指标并执行增量切换至 latest...")
-                                  upgrade_cmd = (
-                                      "set -e; "
-                                      "trap 'printf \"\\n%s_%s\\n\" \"UPGRADE_STAGE\" \"FAILED\"' ERR; "
-                                      "bootc status; "
-                                      f"bootc status | grep -q '{BASE_IMAGE_REF}'; "
-                                      "bootc status | grep -m1 'Digest:' | awk '{print $2}' > /var/tmp/old-digest.txt; "
-                                      "du -sb /sysroot/ostree/repo/objects | awk '{print $1}' > /var/tmp/old-repo-bytes.txt; "
-                                      "IFACE=$(ip route show default | awk '{print $5; exit}'); "
-                                      "RX_BEFORE=$(cat /sys/class/net/${IFACE}/statistics/rx_bytes); "
-                                      "mkdir -p /var/home/nack && echo 'persist-across-upgrade-2026' > /var/home/nack/upgrade-test.txt; "
-                                      "mkdir -p /run/containers/0; "
-                                      f"skopeo login ghcr.io -u '{GHCR_USER}' -p '{GHCR_TOKEN}' --authfile /run/containers/0/auth.json; "
-                                      f"bootc switch '{LATEST_IMAGE_REF}'; "
-                                      "RX_AFTER=$(cat /sys/class/net/${IFACE}/statistics/rx_bytes); "
-                                      "DELTA_RX_MB=$(( (RX_AFTER - RX_BEFORE) / 1024 / 1024 )); "
-                                      "echo \"DELTA_NETWORK_RX_MB=${DELTA_RX_MB}\" | tee /var/tmp/delta-rx-mb.txt; "
-                                      "systemctl disable --now ostree-finalize-staged.service 2>/dev/null || true; "
-                                      "mount -o remount,rw /sysroot; "
-                                      "mount -o remount,rw /boot; "
-                                      "ostree config --repo=/sysroot/ostree/repo set sysroot.bootloader none; "
-                                      "ostree admin finalize-staged; "
-                                      "LATEST_ENTRY=$(ls -1t /boot/loader/entries/ostree-*.conf | head -n 1 | xargs basename); "
-                                      "echo \"Selected default BLS entry from ext4 /boot: $LATEST_ENTRY\"; "
-                                      "test -n \"$LATEST_ENTRY\"; "
-                                      "mkdir -p /boot/efi/ostree /boot/efi/loader/entries; "
-                                      "rm -rf /boot/efi/ostree/* /boot/efi/loader/entries/ostree-*.conf; "
-                                      "cp -rf /boot/ostree/* /boot/efi/ostree/; "
-                                      "cp -pf /boot/loader/entries/ostree-*.conf /boot/efi/loader/entries/; "
-                                      "sed -i 's| /boot/ostree/| /ostree/|g' /boot/efi/loader/entries/ostree-*.conf; "
-                                      "cat /boot/efi/loader/entries/\"$LATEST_ENTRY\"; "
-                                      "printf 'default %s\\ntimeout 1\\nconsole-mode max\\n' \"$LATEST_ENTRY\" > /boot/efi/loader/loader.conf; "
-                                      "sync; "
-                                      "printf '\\n%s_%s\\n' 'UPGRADE_STAGED' 'OK'; "
-                                      "poweroff\n"
-                                  )
-                                  proc.stdin.write(upgrade_cmd.encode("utf-8"))
+                                  print("\n>>> [PHASE 2] 已进入版本 A，执行 base64 封装升级脚本...")
+                                  inject_up = f"echo '{b64_upgrade}' | base64 -d > /tmp/upgrade.sh && chmod +x /tmp/upgrade.sh && bash /tmp/upgrade.sh\n"
+                                  proc.stdin.write(inject_up.encode("utf-8"))
                                   proc.stdin.flush()
                                   verify_state = "done"
 
