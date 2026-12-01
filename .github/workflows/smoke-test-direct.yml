@@ -72,7 +72,7 @@ jobs:
           echo ">>> 初始部署版本 (Version A): ${{ env.IMAGE_REPO }}:${BASE_TAG}"
           echo ">>> 目标升级版本 (Target):    ${{ env.IMAGE_REPO }}:${{ env.TARGET_TAG }}"
 
-      - name: Download Latest Release ISO Parts and Reassemble
+      - name: Download 2nd Latest Release ISO Parts and Reassemble
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           INPUT_TAG: ${{ inputs.release_tag }}
@@ -80,8 +80,8 @@ jobs:
           if [ -n "$INPUT_TAG" ]; then
             LATEST_TAG="$INPUT_TAG"
           else
-            echo ">>> 获取最新 Release 信息..."
-            LATEST_TAG=$(gh release list --repo "${{ github.repository }}" --limit 1 --json tagName -q '.[0].tagName')
+            echo ">>> 获取2nd最新 Release 信息..."
+            LATEST_TAG=$(gh release list --repo "${{ github.repository }}" --limit 2 --json tagName -q '.[1].tagName')
           fi
 
           if [ -z "$LATEST_TAG" ]; then
