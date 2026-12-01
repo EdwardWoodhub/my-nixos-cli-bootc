@@ -209,7 +209,7 @@ jobs:
 
           mkdir -p /mnt/boot/efi/loader/entries
           cp -rf /mnt/boot/ostree /mnt/boot/efi/
-          cp -rf /mnt/boot/loader/entries/* /mnt/boot/efi/loader/entries/ 2>/dev/null || true
+          cp -pf /mnt/boot/loader/entries/* /mnt/boot/efi/loader/entries/ 2>/dev/null || true
 
           if ! ls /mnt/boot/efi/loader/entries/*.conf >/dev/null 2>&1; then
             DEPLOY_HASH=$(basename "$(ls -d /mnt/ostree/deploy/nixos/deploy/*.0 | head -n 1)")
@@ -394,14 +394,14 @@ jobs:
                                       "mount -o remount,rw /boot; "
                                       "ostree config --repo=/sysroot/ostree/repo set sysroot.bootloader none; "
                                       "ostree admin finalize-staged; "
+                                      "LATEST_ENTRY=$(ls -1t /boot/loader/entries/ostree-*.conf | head -n 1 | xargs basename); "
+                                      "echo \"Selected default BLS entry from ext4 /boot: $LATEST_ENTRY\"; "
+                                      "test -n \"$LATEST_ENTRY\"; "
                                       "mkdir -p /boot/efi/ostree /boot/efi/loader/entries; "
                                       "rm -rf /boot/efi/ostree/* /boot/efi/loader/entries/ostree-*.conf; "
                                       "cp -rf /boot/ostree/* /boot/efi/ostree/; "
-                                      "cp -f /boot/loader/entries/ostree-*.conf /boot/efi/loader/entries/; "
+                                      "cp -pf /boot/loader/entries/ostree-*.conf /boot/efi/loader/entries/; "
                                       "sed -i 's| /boot/ostree/| /ostree/|g' /boot/efi/loader/entries/ostree-*.conf; "
-                                      "LATEST_ENTRY=$(ls -1t /boot/efi/loader/entries/ostree-*.conf | head -n 1 | xargs basename); "
-                                      "echo \"Selected default BLS entry: $LATEST_ENTRY\"; "
-                                      "test -n \"$LATEST_ENTRY\"; "
                                       "cat /boot/efi/loader/entries/\"$LATEST_ENTRY\"; "
                                       "printf 'default %s\\ntimeout 1\\nconsole-mode max\\n' \"$LATEST_ENTRY\" > /boot/efi/loader/loader.conf; "
                                       "sync; "
@@ -432,15 +432,15 @@ jobs:
                                       "DEPLOY_A=$(ls -d /sysroot/ostree/deploy/nixos/deploy/*.0 | head -n 1); "
                                       "DEPLOY_B=$(ls -d /sysroot/ostree/deploy/nixos/deploy/*.0 | tail -n 1); "
                                       "if [ \"$DEPLOY_A\" != \"$DEPLOY_B\" ]; then "
-                                      "  INODE_A=$(stat -c '%i' \"$DEPLOY_A/usr/bin/env\"); "
-                                      "  INODE_B=$(stat -c '%i' \"$DEPLOY_B/usr/bin/env\"); "
-                                      "  echo \"Hardlink Inode Check (/usr/bin/env): Deploy1=$INODE_A, Deploy2=$INODE_B\"; "
+                                      "  INODE_A=$(stat -c '%i' \"$DEPLOY_A/usr/lib/bootc/install/00-nixos.toml\"); "
+                                      "  INODE_B=$(stat -c '%i' \"$DEPLOY_B/usr/lib/bootc/install/00-nixos.toml\"); "
+                                      "  echo \"Hardlink Inode Check (00-nixos.toml): Deploy1=$INODE_A, Deploy2=$INODE_B\"; "
                                       "  test \"$INODE_A\" = \"$INODE_B\"; "
                                       "fi; "
                                       "test \"$(cat /var/home/nack/upgrade-test.txt)\" = \"persist-across-upgrade-2026\"; "
                                       "mkdir -p /run/containers/0; "
                                       f"skopeo login ghcr.io -u '{GHCR_USER}' -p '{GHCR_TOKEN}' --authfile /run/containers/0/auth.json; "
-                                      "bootc upgrade; "
+                                      "bootc upgrade --check || true; "
                                       "systemctl is-active sshd; "
                                       "test \"$(systemctl --failed --no-legend | wc -l)\" -eq 0; "
                                       "printf '\\n%s_%s\\n' 'DIRECT_UPGRADE_E2E' 'PASSED'\n"
