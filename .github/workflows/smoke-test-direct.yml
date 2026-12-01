@@ -151,13 +151,7 @@ jobs:
 
           rm -rf /etc/ostree
           mkdir -p /etc/ostree
-          cat << 'PREP_EOF' > /etc/ostree/prepare-root.conf
-          [composefs]
-          enabled = no
-
-          [root]
-          transient = true
-          PREP_EOF
+          printf '[composefs]\nenabled = no\n\n[root]\ntransient = true\n' > /etc/ostree/prepare-root.conf
 
           mkdir -p /tmp/bin
           printf '#!/bin/sh\nexit 0\n' > /tmp/bin/bootupctl
@@ -188,12 +182,8 @@ jobs:
           chattr -R -i "${DEPLOY_DIR}" 2>/dev/null || true
 
           rm -f "${DEPLOY_DIR}/etc/fstab"
-          cat << FSTAB_EOF > "${DEPLOY_DIR}/etc/fstab"
-          UUID=${ROOT_UUID} / ext4 defaults 0 1
-          UUID=${ROOT_UUID} /sysroot ext4 defaults 0 0
-          /sysroot/boot /boot none bind,x-systemd.requires=/sysroot 0 0
-          UUID=${BOOT_UUID} /boot/efi vfat umask=0077,x-systemd.requires=/boot 0 2
-          FSTAB_EOF
+          printf 'UUID=%s / ext4 defaults 0 1\nUUID=%s /sysroot ext4 defaults 0 0\n/sysroot/boot /boot none bind,x-systemd.requires=/sysroot 0 0\nUUID=%s /boot/efi vfat umask=0077,x-systemd.requires=/boot 0 2\n' \
+            "$ROOT_UUID" "$ROOT_UUID" "$BOOT_UUID" > "${DEPLOY_DIR}/etc/fstab"
           chmod 0644 "${DEPLOY_DIR}/etc/fstab"
 
           chown 0:0 "${DEPLOY_DIR}/etc/passwd" "${DEPLOY_DIR}/etc/group" "${DEPLOY_DIR}/etc/shadow"
@@ -216,22 +206,13 @@ jobs:
             REAL_OSTREE_LINK=$(find /mnt/boot/ostree -maxdepth 2 -type l | head -n 1)
             OSTREE_KARG="/ostree/${REAL_OSTREE_LINK#/mnt/boot/ostree/}"
 
-            cat << BLS_EOF > /mnt/boot/efi/loader/entries/ostree-1.conf
-          title NixOS bootc (${DEPLOY_HASH})
-          version 1
-          options root=UUID=${ROOT_UUID} rw ostree=${OSTREE_KARG} init=/usr/nixos-toplevel/init console=tty0 console=ttyS0,115200 systemd.gpt_auto=0
-          linux /ostree/${BOOT_SUBDIR}/${VMLINUZ_NAME}
-          initrd /ostree/${BOOT_SUBDIR}/${INITRD_NAME}
-          BLS_EOF
+            printf 'title NixOS bootc (%s)\nversion 1\noptions root=UUID=%s rw ostree=%s init=/usr/nixos-toplevel/init console=tty0 console=ttyS0,115200 systemd.gpt_auto=0\nlinux /ostree/%s/%s\ninitrd /ostree/%s/%s\n' \
+              "$DEPLOY_HASH" "$ROOT_UUID" "$OSTREE_KARG" "$BOOT_SUBDIR" "$VMLINUZ_NAME" "$BOOT_SUBDIR" "$INITRD_NAME" \
+              > /mnt/boot/efi/loader/entries/ostree-1.conf
           fi
 
           sed -i 's| /boot/ostree/| /ostree/|g' /mnt/boot/efi/loader/entries/*.conf
-
-          cat << 'LOADER_EOF' > /mnt/boot/efi/loader/loader.conf
-          default ostree-1.conf
-          timeout 1
-          console-mode max
-          LOADER_EOF
+          printf 'default ostree-1.conf\ntimeout 1\nconsole-mode max\n' > /mnt/boot/efi/loader/loader.conf
 
           sync
           umount -R /mnt
@@ -240,68 +221,51 @@ jobs:
           """
           b64_script = base64.b64encode(deploy_script.encode("utf-8")).decode("ascii")
 
-          # 用 base64 编码 Phase 2 升级脚本，彻底隔离引号与转义干扰
-          upgrade_script = f"""#!/usr/bin/env bash
-          set -euxo pipefail
-          trap 'printf "\\n%s_%s\\n" "UPGRADE_STAGE" "FAILED"' ERR
-
-          bootc status
-          bootc status | grep -q '{BASE_IMAGE_REF}'
-          bootc status | grep -m1 'Digest:' | awk '{{print $2}}' > /var/tmp/old-digest.txt
-          du -sb /sysroot/ostree/repo/objects | awk '{{print $1}}' > /var/tmp/old-repo-bytes.txt
-
-          OLD_DEPLOY_HASH=$(basename "$(ls -d /sysroot/ostree/deploy/nixos/deploy/*.0 | head -n 1)")
-          echo ">>> OLD_DEPLOY_HASH=$OLD_DEPLOY_HASH"
-
-          IFACE=$(ip route show default | awk '{{print $5; exit}}')
-          RX_BEFORE=$(cat /sys/class/net/${{IFACE}}/statistics/rx_bytes)
-
-          mkdir -p /var/home/nack
-          echo 'persist-across-upgrade-2026' > /var/home/nack/upgrade-test.txt
-
-          mkdir -p /run/containers/0
-          skopeo login ghcr.io -u '{GHCR_USER}' -p '{GHCR_TOKEN}' --authfile /run/containers/0/auth.json
-          bootc switch '{LATEST_IMAGE_REF}'
-
-          RX_AFTER=$(cat /sys/class/net/${{IFACE}}/statistics/rx_bytes)
-          DELTA_RX_MB=$(( (RX_AFTER - RX_BEFORE) / 1024 / 1024 ))
-          echo "DELTA_NETWORK_RX_MB=${{DELTA_RX_MB}}" | tee /var/tmp/delta-rx-mb.txt
-
-          systemctl disable --now ostree-finalize-staged.service 2>/dev/null || true
-          mount -o remount,rw /sysroot
-          mount -o remount,rw /boot
-          ostree config --repo=/sysroot/ostree/repo set sysroot.bootloader none
-          ostree admin finalize-staged
-
-          NEW_DEPLOY_HASH=$(ls -1 /sysroot/ostree/deploy/nixos/deploy/ | grep '\\.0$' | grep -v "^${{OLD_DEPLOY_HASH}}$" | head -n 1)
-          echo ">>> NEW_DEPLOY_HASH=$NEW_DEPLOY_HASH"
-          test -n "$NEW_DEPLOY_HASH"
-
-          LATEST_ENTRY=$(grep -l "$NEW_DEPLOY_HASH" /boot/loader/entries/ostree-*.conf | head -n 1 | xargs basename)
-          echo ">>> Selected default BLS entry: $LATEST_ENTRY"
-          test -n "$LATEST_ENTRY"
-
-          mkdir -p /boot/efi/ostree /boot/efi/loader/entries
-          rm -rf /boot/efi/ostree/* /boot/efi/loader/entries/ostree-*.conf
-          cp -rf /boot/ostree/* /boot/efi/ostree/
-          cp -pf /boot/loader/entries/ostree-*.conf /boot/efi/loader/entries/
-          sed -i 's| /boot/ostree/| /ostree/|g' /boot/efi/loader/entries/ostree-*.conf
-
-          cat << EOF > /boot/efi/loader/loader.conf
-          default $LATEST_ENTRY
-          timeout 1
-          console-mode max
-          EOF
-
-          echo ">>> Final /boot/efi/loader/loader.conf:"
-          cat /boot/efi/loader/loader.conf
-          echo ">>> Final /boot/efi/loader/entries/$LATEST_ENTRY:"
-          cat /boot/efi/loader/entries/"$LATEST_ENTRY"
-
-          sync
-          printf "\\n%s_%s\\n" "UPGRADE_STAGED" "OK"
-          poweroff
-          """
+          upgrade_script = "\n".join([
+              "#!/usr/bin/env bash",
+              "set -euxo pipefail",
+              "trap 'printf \"\\n%s_%s\\n\" \"UPGRADE_STAGE\" \"FAILED\"' ERR",
+              "bootc status",
+              f"bootc status | grep -q '{BASE_IMAGE_REF}'",
+              "bootc status | grep -m1 'Digest:' | awk '{print $2}' > /var/tmp/old-digest.txt",
+              "du -sb /sysroot/ostree/repo/objects | awk '{print $1}' > /var/tmp/old-repo-bytes.txt",
+              "OLD_DEPLOY_HASH=$(basename \"$(ls -d /sysroot/ostree/deploy/nixos/deploy/*.0 | head -n 1)\")",
+              "echo \">>> OLD_DEPLOY_HASH=$OLD_DEPLOY_HASH\"",
+              "IFACE=$(ip route show default | awk '{print $5; exit}')",
+              "RX_BEFORE=$(cat /sys/class/net/${IFACE}/statistics/rx_bytes)",
+              "mkdir -p /var/home/nack",
+              "echo 'persist-across-upgrade-2026' > /var/home/nack/upgrade-test.txt",
+              "mkdir -p /run/containers/0",
+              f"skopeo login ghcr.io -u '{GHCR_USER}' -p '{GHCR_TOKEN}' --authfile /run/containers/0/auth.json",
+              f"bootc switch '{LATEST_IMAGE_REF}'",
+              "RX_AFTER=$(cat /sys/class/net/${IFACE}/statistics/rx_bytes)",
+              "DELTA_RX_MB=$(( (RX_AFTER - RX_BEFORE) / 1024 / 1024 ))",
+              "echo \"DELTA_NETWORK_RX_MB=${DELTA_RX_MB}\" | tee /var/tmp/delta-rx-mb.txt",
+              "systemctl disable --now ostree-finalize-staged.service 2>/dev/null || true",
+              "mount -o remount,rw /sysroot",
+              "mount -o remount,rw /boot",
+              "ostree config --repo=/sysroot/ostree/repo set sysroot.bootloader none",
+              "ostree admin finalize-staged",
+              "NEW_DEPLOY_HASH=$(ls -1 /sysroot/ostree/deploy/nixos/deploy/ | grep '\\.0$' | grep -v \"^${OLD_DEPLOY_HASH}$\" | head -n 1)",
+              "echo \">>> NEW_DEPLOY_HASH=$NEW_DEPLOY_HASH\"",
+              "test -n \"$NEW_DEPLOY_HASH\"",
+              "LATEST_ENTRY=$(grep -l \"$NEW_DEPLOY_HASH\" /boot/loader/entries/ostree-*.conf | head -n 1 | xargs basename)",
+              "echo \">>> Selected default BLS entry: $LATEST_ENTRY\"",
+              "test -n \"$LATEST_ENTRY\"",
+              "mkdir -p /boot/efi/ostree /boot/efi/loader/entries",
+              "rm -rf /boot/efi/ostree/* /boot/efi/loader/entries/ostree-*.conf",
+              "cp -rf /boot/ostree/* /boot/efi/ostree/",
+              "cp -pf /boot/loader/entries/ostree-*.conf /boot/efi/loader/entries/",
+              "sed -i 's| /boot/ostree/| /ostree/|g' /boot/efi/loader/entries/ostree-*.conf",
+              "printf 'default %s\\ntimeout 1\\nconsole-mode max\\n' \"$LATEST_ENTRY\" > /boot/efi/loader/loader.conf",
+              "echo \">>> Final /boot/efi/loader/loader.conf:\"",
+              "cat /boot/efi/loader/loader.conf",
+              "echo \">>> Final /boot/efi/loader/entries/$LATEST_ENTRY:\"",
+              "cat /boot/efi/loader/entries/\"$LATEST_ENTRY\"",
+              "sync",
+              "printf '\\n%s_%s\\n' 'UPGRADE_STAGED' 'OK'",
+              "poweroff",
+          ]) + "\n"
           b64_upgrade = base64.b64encode(upgrade_script.encode("utf-8")).decode("ascii")
 
           def run_qemu(phase, mode):
