@@ -230,6 +230,7 @@
 
   systemd.services."ostree-finalize-staged" = {
     description = "Finalize staged ostree deployment";
+    wantedBy = [ "multi-user.target" ];
     after = [ "sysroot.mount" "ostree-boot-link.service" ];
     requires = [ "sysroot.mount" ];
     serviceConfig = {
@@ -257,13 +258,13 @@
           ${pkgs.util-linux}/bin/mount -L EFI /sysroot/boot/efi 2>/dev/null || ${pkgs.util-linux}/bin/mount /dev/disk/by-partlabel/EFI /sysroot/boot/efi 2>/dev/null || true
         fi
         if ${pkgs.util-linux}/bin/mountpoint -q /sysroot/boot/efi && [ -d /sysroot/boot/loader/entries ]; then
+          LATEST_ENTRY=$(${pkgs.coreutils}/bin/ls -1t /sysroot/boot/loader/entries/ostree-*.conf | ${pkgs.coreutils}/bin/head -n 1 | ${pkgs.coreutils}/bin/xargs ${pkgs.coreutils}/bin/basename)
           ${pkgs.coreutils}/bin/mkdir -p /sysroot/boot/efi/ostree /sysroot/boot/efi/loader/entries
           ${pkgs.coreutils}/bin/rm -rf /sysroot/boot/efi/ostree/* /sysroot/boot/efi/loader/entries/ostree-*.conf
           ${pkgs.coreutils}/bin/cp -rf /sysroot/boot/ostree/* /sysroot/boot/efi/ostree/
-          ${pkgs.coreutils}/bin/cp -f /sysroot/boot/loader/entries/ostree-*.conf /sysroot/boot/efi/loader/entries/
+          ${pkgs.coreutils}/bin/cp -pf /sysroot/boot/loader/entries/ostree-*.conf /sysroot/boot/efi/loader/entries/
           ${pkgs.gnused}/bin/sed -i 's| /boot/ostree/| /ostree/|g' /sysroot/boot/efi/loader/entries/ostree-*.conf
 
-          LATEST_ENTRY=$(${pkgs.coreutils}/bin/ls -1t /sysroot/boot/efi/loader/entries/ostree-*.conf | ${pkgs.coreutils}/bin/head -n 1 | ${pkgs.coreutils}/bin/xargs ${pkgs.coreutils}/bin/basename)
           if [ -n "$LATEST_ENTRY" ]; then
             ${pkgs.coreutils}/bin/cat << EOF > /sysroot/boot/efi/loader/loader.conf
 default $LATEST_ENTRY
