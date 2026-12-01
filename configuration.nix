@@ -226,6 +226,7 @@ programs.nix-ld.enable = true;
     mate.pluma
     meld   
     mesa
+    micro-full # 试一试这个终端文本编辑器好用吗？
 #   ostree
     perl
     podman
