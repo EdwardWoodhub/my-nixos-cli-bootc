@@ -31,6 +31,7 @@ for p in /boot /boot/efi /var; do findmnt "$p" || echo "NOT MOUNTED: $p"; done
 
 
 结果显示 **0 个失败服务**，`/boot` 和 `/var` 均已正确挂载，唯独 `/boot/efi` 显示 `NOT MOUNTED`。
+
 2. **定位原因**：
 ```bash
 cat /etc/fstab && systemctl status boot-efi.mount --no-pager
@@ -39,6 +40,7 @@ cat /etc/fstab && systemctl status boot-efi.mount --no-pager
 
 
 发现 NixOS 开机激活阶段会把 `/etc/fstab` 重置为镜像内置的静态版本，因此没有生成 `boot-efi.mount` 单元（不影响后续 `bootc upgrade`，因为 `ostree-finalize-staged` 关机同步脚本会按卷标自动挂载 ESP）。
+
 3. **验证 EFI 分区完好性并卸载**：
 ```bash
 mkdir -p /boot/efi && mount -L EFI /boot/efi && findmnt /boot/efi && ls /boot/efi/loader/entries
@@ -86,7 +88,9 @@ chown -R nack:users /var/home/nack
 ```
 
 
-3. **解决 `Cannot execute /bin/bash**`：NixOS 的 `bash` 位于 `/run/current-system/sw/bin/bash`，不在 `/bin/bash`。修正默认 Shell 后验证切换成功：
+3. **解决 `Cannot execute /bin/bash`**：
+
+NixOS 的 `bash` 位于 `/run/current-system/sw/bin/bash`，不在 `/bin/bash`。修正默认 Shell 后验证切换成功：
 ```bash
 usermod -s "$(which bash)" nack
 su - nack -c "whoami && pwd"
@@ -110,6 +114,7 @@ command -v lightdm Xorg X startxfce4
 
 
 确认 `/run/current-system/sw/bin/` 下 `lightdm`、`Xorg`、`X`、`startxfce4` 全部齐全。
+
 2. **直接启动图形登录管理器**：
 ```bash
 lightdm &
