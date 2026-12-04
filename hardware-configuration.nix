@@ -31,6 +31,9 @@
     description = "Mount VMware HGFS Shared Folder";
     after = [ "local-fs.target" ];
     wantedBy = [ "multi-user.target" ];
+    unitConfig = {
+      ConditionVirtualization = "vmware";
+    };
     serviceConfig = {
       Type = "forking";
       ExecStartPre = "${pkgs.coreutils}/bin/mkdir -p /mount/hgfs";
