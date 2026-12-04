@@ -27,19 +27,17 @@
 
   system.fsPackages = [ pkgs.open-vm-tools ];
 
-  fileSystems."/mount/hgfs" = {
-    device = ".host:/VMshare";
-    fsType = "fuse./run/current-system/sw/bin/vmhgfs-fuse";
-    options = [
-      "umask=22"
-      "uid=1000"
-      "gid=100"
-      "allow_other"
-      "defaults"
-      "auto_unmount"
-      "nofail"
-      "x-systemd.automount"
-    ];
+  systemd.services.mount-hgfs = {
+    description = "Mount VMware HGFS Shared Folder";
+    after = [ "local-fs.target" ];
+    wantedBy = [ "multi-user.target" ];
+    serviceConfig = {
+      Type = "forking";
+      ExecStartPre = "${pkgs.coreutils}/bin/mkdir -p /mount/hgfs";
+      ExecStart = "${pkgs.open-vm-tools}/bin/vmhgfs-fuse .host:/VMshare /mount/hgfs -o allow_other,uid=1000,gid=100";
+      ExecStop = "${pkgs.util-linux}/bin/umount /mount/hgfs";
+      Restart = "on-failure";
+    };
   };
 
   networking.useDHCP = lib.mkDefault true;
