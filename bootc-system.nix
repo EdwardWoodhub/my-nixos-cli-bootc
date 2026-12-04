@@ -41,6 +41,7 @@
   systemd.services."wpa_supplicant".enable = lib.mkForce false;
   services.logrotate.enable = lib.mkForce false;
   systemd.services."flatpak-repo".enable = lib.mkForce false;
+  systemd.services."systemd-boot-random-seed".enable = false;
 
   # 6. 显式固定 sshd 权限分离系统账号的静态 UID/GID，确保 image.nix 自动导出到 /usr/etc/passwd
   users.users.sshd = {
