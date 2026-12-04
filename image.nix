@@ -189,10 +189,10 @@ let
     cat > $out/usr/lib/os-release << 'EOF'
     NAME="NixOS"
     ID=nixos
-    VERSION="26.05 (Yarara)"
-    VERSION_ID="26.05"
-    PRETTY_NAME="NixOS 26.05 (Yarara) bootc"
-    OSTREE_VERSION="26.05"
+    VERSION="26.11"
+    VERSION_ID="26.11"
+    PRETTY_NAME="NixOS 26.11 bootc"
+    OSTREE_VERSION="26.11"
     EOF
   '';
 
