@@ -26,7 +26,7 @@ permissions:
   packages: write
 
 env:
-  NIX_CHANNEL: nixos-26.05
+  NIX_CHANNEL: nixos-26.11
   IMAGE_NAME: my-nixos-cli-bootc-vm
 
 jobs:
