@@ -12,7 +12,7 @@ let
 
       boot.isContainer = false;
       boot.loader.grub.enable = false;
-      boot.initrd.systemd.enable = true;
+      # boot.initrd.systemd.enable = true;
 
       # 将 ostree-prepare-root 注入 initrd，在 find-nixos-closure 之前把 /sysroot 切换到当前 OSTree 部署目录
       boot.initrd.systemd.extraBin."ostree-prepare-root" = "${pkgs.ostree}/lib/ostree/ostree-prepare-root";
