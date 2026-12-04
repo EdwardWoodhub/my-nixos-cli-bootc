@@ -2,6 +2,10 @@
 
 nix-build + *.nix
 
+## 如何修改构建版本？
+
+只需修改 build.yml 中的 NIX_CHANNEL（例如改为 nixos-26.11 或 nixos-unstable），并同步更新 image.nix 里 /usr/lib/os-release 的版本号文本即可。
+
 # 基座
 
 nixpkgs
