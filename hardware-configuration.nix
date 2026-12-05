@@ -36,9 +36,8 @@
     };
     serviceConfig = {
       Type = "forking";
-      ExecStartPre = "${pkgs.coreutils}/bin/mkdir -p /mount/hgfs";
-      ExecStart = "${pkgs.open-vm-tools}/bin/vmhgfs-fuse .host:/VMshare /mount/hgfs -o allow_other,uid=1000,gid=100";
-      ExecStop = "${pkgs.util-linux}/bin/umount /mount/hgfs";
+      ExecStart = "${pkgs.open-vm-tools}/bin/vmhgfs-fuse .host:/VMshare /mnt/hgfs -o allow_other,uid=1000,gid=100";
+      ExecStop = "${pkgs.util-linux}/bin/umount /mnt/hgfs";
       Restart = "on-failure";
     };
   };
