@@ -1,6 +1,11 @@
 name: Sync GHCR to Aliyun ACR
 
 on:
+  workflow_run:
+    workflows: ["Smoke Test Direct Upgrade E2E"]
+    types:
+      - completed
+      
   workflow_dispatch:
 
 jobs:
