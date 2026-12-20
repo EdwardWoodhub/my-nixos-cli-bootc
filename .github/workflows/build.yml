@@ -32,6 +32,7 @@ env:
 jobs:
   build-and-sync:
     runs-on: ubuntu-24.04
+    timeout-minutes: 120  # Job级别的时间限制
 
     steps:
       - name: Checkout Code
