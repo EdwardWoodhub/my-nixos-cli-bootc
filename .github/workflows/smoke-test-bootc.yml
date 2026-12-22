@@ -2,7 +2,7 @@ name: Smoke Test Bootc Switch E2E
 
 on:
   workflow_run:
-    workflows: ["Smoke Test Full E2E"]
+    workflows: ["Build NixOS Bootc VM"]
     types:
       - completed
 
