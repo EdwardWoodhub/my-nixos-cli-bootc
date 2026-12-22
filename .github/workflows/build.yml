@@ -15,11 +15,7 @@ on:
       - '.github/workflows/sync-acr.yml'
 
   workflow_dispatch:
-    inputs:
-      sync_acr:
-        description: "同步镜像到阿里云 ACR"
-        type: boolean
-        default: false
+    
 
 permissions:
   contents: write
