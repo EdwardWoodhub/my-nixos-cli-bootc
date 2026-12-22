@@ -74,21 +74,7 @@ jobs:
             --dest-creds="${{ github.actor }}:${{ secrets.GITHUB_TOKEN }}" \
             "${IMAGE_BASE}:latest" "${IMAGE_BASE}:${VERSION_TAG}"
 
-      # 5. 使用 Skopeo 同步镜像到阿里云 ACR
-      - name: Sync Image to Aliyun ACR using Skopeo
-        if: ${{ inputs.sync_acr == true }}
-        run: |
-          REPO_OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
-          SRC_IMAGE="docker://ghcr.io/${REPO_OWNER}/${{ env.IMAGE_NAME }}:latest"
-          DEST_IMAGE="docker://${{ secrets.ALIYUN_ACR_REGISTRY }}/edwardwoodhub/${{ env.IMAGE_NAME }}:latest"
-
-          echo ">>> 正在使用 Skopeo 同步镜像到阿里云 ACR..."
-          skopeo copy \
-            --src-creds="${{ github.actor }}:${{ secrets.GITHUB_TOKEN }}" \
-            --dest-creds="${{ secrets.ALIYUN_ACR_USERNAME }}:${{ secrets.ALIYUN_ACR_PASSWORD }}" \
-            "$SRC_IMAGE" "$DEST_IMAGE"
-
-          echo ">>> 同步完成！"
+      
 
       # 6. 生成发布所用的 Tag 与时间戳
       - name: Generate Release Tag
