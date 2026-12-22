@@ -2,7 +2,7 @@ name: Smoke Test Direct Upgrade E2E
 
 on:
   workflow_run:
-    workflows: ["Smoke Test Bootc Switch E2E"]
+    workflows: ["Build NixOS Bootc VM"]
     types:
       - completed
 
